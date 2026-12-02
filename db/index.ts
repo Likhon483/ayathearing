@@ -1,7 +1,11 @@
+import { config as loadEnv } from "dotenv";
 import mysql, { type Pool, type PoolOptions } from "mysql2/promise";
 import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "./schema";
 import { stripWrappingQuotes } from "../lib/env";
+
+loadEnv({ path: ".env.local" });
+loadEnv({ path: ".env" });
 
 const globalForDb = globalThis as unknown as {
   ayatMysqlPool?: Pool;
