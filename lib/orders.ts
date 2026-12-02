@@ -34,6 +34,11 @@ export interface CreateOrderResult {
   eventId: string;
   currency: "BDT";
   deduplicated: boolean;
+  productName: string;
+  quantity: number;
+  customerName: string;
+  phone: string;
+  fullAddress: string;
 }
 
 export async function createCodOrder(
@@ -69,6 +74,11 @@ export async function createCodOrder(
       eventId: existingOrder.event_id,
       currency: "BDT",
       deduplicated: true,
+      productName: existingOrder.product_name,
+      quantity: existingOrder.quantity,
+      customerName: existingOrder.customer_name,
+      phone: existingOrder.phone,
+      fullAddress: existingOrder.full_address,
     };
   }
 
@@ -207,6 +217,11 @@ export async function createCodOrder(
     eventId,
     currency: "BDT",
     deduplicated: false,
+    productName: product.name,
+    quantity: input.quantity,
+    customerName: input.customer_name.trim(),
+    phone: normalizedPhone,
+    fullAddress: input.full_address.trim(),
   };
 }
 

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
+import { sendNewOrderTelegramAlert } from "@/lib/notifications/telegram";
 import { createCodOrder, OrderServiceError } from "@/lib/orders";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { createOrderSchema, normalizeBdPhone } from "@/lib/validation";
@@ -111,6 +112,18 @@ export async function POST(request: NextRequest) {
       userAgent: request.headers.get("user-agent"),
       referer: request.headers.get("referer"),
     });
+
+    if (!result.deduplicated) {
+      void sendNewOrderTelegramAlert({
+        orderNumber: result.orderNumber,
+        productName: result.productName,
+        quantity: result.quantity,
+        totalAmount: result.totalAmount,
+        customerName: result.customerName,
+        phone: result.phone,
+        fullAddress: result.fullAddress,
+      });
+    }
 
     return jsonWithCors(
       request,

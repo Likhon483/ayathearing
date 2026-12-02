@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  Bell,
+  BellOff,
   CheckCircle2,
   Clock,
   Download,
@@ -101,7 +103,92 @@ export function OrdersDashboard({
 
   // Print slip state
   const [printOrder, setPrintOrder] = useState<AdminOrderListItem | null>(null);
+  const [liveAlertEnabled, setLiveAlertEnabled] = useState(true);
   const isFirstRender = useRef(true);
+  const highestOrderIdRef = useRef<number>(
+    initialOrders.reduce((max, item) => (item.id > max ? item.id : max), 0),
+  );
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  const getOrCreateAudioContext = useCallback((): AudioContext | null => {
+    if (typeof window === "undefined") return null;
+    if (audioCtxRef.current) {
+      if (audioCtxRef.current.state === "suspended") {
+        void audioCtxRef.current.resume().catch(() => undefined);
+      }
+      return audioCtxRef.current;
+    }
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) return null;
+    audioCtxRef.current = new Ctx();
+    return audioCtxRef.current;
+  }, []);
+
+  const playOrderChime = useCallback(() => {
+    try {
+      const ctx = getOrCreateAudioContext();
+      if (!ctx) return;
+
+      const now = ctx.currentTime;
+      const notes = [
+        { freq: 880, start: 0, duration: 0.14 },
+        { freq: 1174.66, start: 0.14, duration: 0.24 },
+      ];
+
+      for (const note of notes) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(note.freq, now + note.start);
+        gain.gain.setValueAtTime(0.0001, now + note.start);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + note.start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(
+          0.0001,
+          now + note.start + note.duration,
+        );
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + note.start);
+        osc.stop(now + note.start + note.duration + 0.02);
+      }
+    } catch {
+      // Ignore audio autoplay errors before user gesture
+    }
+  }, [getOrCreateAudioContext]);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem("ayat_live_alert_enabled");
+      if (stored === "false") {
+        setLiveAlertEnabled(false);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  function handleToggleLiveAlert() {
+    const next = !liveAlertEnabled;
+    setLiveAlertEnabled(next);
+    try {
+      window.localStorage.setItem("ayat_live_alert_enabled", String(next));
+    } catch {
+      // Ignore storage access errors
+    }
+    if (next) {
+      getOrCreateAudioContext();
+      if (
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        Notification.permission === "default"
+      ) {
+        void Notification.requestPermission().catch(() => undefined);
+      }
+    }
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -122,12 +209,15 @@ export function OrdersDashboard({
       q?: string;
       status?: OrderStatus | "all";
       range?: DateRangeFilter;
+      isPoll?: boolean;
     }) => {
       const q = opts?.q ?? debouncedQuery;
       const status = opts?.status ?? statusFilter;
       const range = opts?.range ?? rangeFilter;
 
-      setLoading(true);
+      if (!opts?.isPoll) {
+        setLoading(true);
+      }
       try {
         const params = new URLSearchParams();
         if (q) params.set("q", q);
@@ -144,15 +234,55 @@ export function OrdersDashboard({
           orders: AdminOrderListItem[];
           summary: OrderKpiSummary;
         };
+
+        const batchMaxId = data.orders.reduce(
+          (max, item) => (item.id > max ? item.id : max),
+          0,
+        );
+
+        if (opts?.isPoll && batchMaxId > highestOrderIdRef.current) {
+          const newest = data.orders.find(
+            (item) => item.id > highestOrderIdRef.current,
+          );
+          highestOrderIdRef.current = batchMaxId;
+
+          if (newest) {
+            playOrderChime();
+            showToast(
+              "ok",
+              `New order ${newest.order_number} from ${newest.customer_name}!`,
+            );
+            if (
+              typeof window !== "undefined" &&
+              "Notification" in window &&
+              Notification.permission === "granted"
+            ) {
+              try {
+                new Notification(`New Order: ${newest.order_number}`, {
+                  body: `${newest.customer_name} · ${newest.phone} · ${formatBdtEnglish(newest.total_amount)}`,
+                });
+              } catch {
+                // Ignore browser notification errors
+              }
+            }
+          }
+        } else if (batchMaxId > highestOrderIdRef.current) {
+          highestOrderIdRef.current = batchMaxId;
+        }
+
         setOrders(data.orders);
         setSummary(data.summary);
       } catch {
-        showToast("err", "Failed to refresh orders list.");
+        if (!opts?.isPoll) {
+          showToast("err", "Failed to refresh orders list.");
+        }
       } finally {
-        setLoading(false);
+        if (!opts?.isPoll) {
+          setLoading(false);
+        }
       }
     },
-    [debouncedQuery, rangeFilter, showToast, statusFilter],
+    [debouncedQuery, playOrderChime, rangeFilter, showToast, statusFilter],
   );
 
   useEffect(() => {
@@ -162,6 +292,14 @@ export function OrdersDashboard({
     }
     void fetchOrders();
   }, [fetchOrders]);
+
+  useEffect(() => {
+    if (!liveAlertEnabled) return;
+    const interval = setInterval(() => {
+      void fetchOrders({ isPoll: true });
+    }, 20_000);
+    return () => clearInterval(interval);
+  }, [fetchOrders, liveAlertEnabled]);
 
   async function openOrderDetail(orderId: number) {
     setDetailLoading(true);
@@ -288,6 +426,30 @@ export function OrdersDashboard({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleToggleLiveAlert}
+              aria-pressed={liveAlertEnabled}
+              title="Poll every 20 seconds with chime and browser notification for new orders"
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-xs transition ${
+                liveAlertEnabled
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              {liveAlertEnabled ? (
+                <>
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                  <Bell className="h-3.5 w-3.5" />
+                  <span>Live Alert: ON</span>
+                </>
+              ) : (
+                <>
+                  <BellOff className="h-3.5 w-3.5" />
+                  <span>Live Alert: OFF</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => void fetchOrders()}
