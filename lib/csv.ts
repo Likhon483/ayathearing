@@ -40,15 +40,15 @@ export function buildCourierCsv(rows: CourierCsvOrderRow[]): string {
     ...rows.map((row) =>
       [
         row.order_number,
-        row.customer_name,
-        row.phone,
-        row.full_address,
-        row.district,
-        row.upazila,
+        row.customer_name.trim(),
+        row.phone.trim(),
+        row.full_address.trim(),
+        row.district?.trim() || "",
+        row.upazila?.trim() || "",
         row.total_amount,
-        row.product_name,
+        row.product_name.trim(),
         row.quantity,
-        row.note ?? "",
+        row.note?.trim() || "",
       ]
         .map(escapeCsvCell)
         .join(","),

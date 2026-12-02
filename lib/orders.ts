@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gte, notInArray, or } from "drizzle-orm";
 import { db } from "@/db";
 import {
   metaEventOutbox,
@@ -70,6 +70,30 @@ export async function createCodOrder(
       currency: "BDT",
       deduplicated: true,
     };
+  }
+
+  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
+  const duplicateIdentityCond = meta.clientIp
+    ? or(eq(orders.phone, normalizedPhone), eq(orders.client_ip, meta.clientIp))
+    : eq(orders.phone, normalizedPhone);
+
+  const recentActiveOrders = await db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(
+      and(
+        gte(orders.created_at, oneHourAgo),
+        notInArray(orders.status, ["cancelled", "returned"]),
+        duplicateIdentityCond,
+      ),
+    )
+    .limit(1);
+
+  if (recentActiveOrders.length > 0) {
+    throw new OrderServiceError(
+      "⚠️ আপনি সম্প্রতি একটি অর্ডার করেছেন। অনুগ্রহ করে ১ ঘণ্টা পরে আবার চেষ্টা করুন।",
+      429,
+    );
   }
 
   const productRows = await db

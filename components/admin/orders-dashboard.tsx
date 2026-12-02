@@ -23,7 +23,11 @@ import type {
   DateRangeFilter,
   OrderKpiSummary,
 } from "@/lib/admin-orders";
-import { formatBdtEnglish, formatDhakaDateTime } from "@/lib/format";
+import {
+  formatBdtEnglish,
+  formatDhakaDateTime,
+  formatRegionLine,
+} from "@/lib/format";
 import { CourierInvoiceContent } from "@/components/admin/invoice-slip";
 import {
   MetaStatusBadge,
@@ -511,12 +515,20 @@ export function OrdersDashboard({
                       </td>
 
                       <td className="px-4 py-3.5 align-top">
-                        <div className="text-xs font-semibold text-[#10334B]">
-                          {order.upazila}, {order.district}
-                        </div>
-                        <div className="mt-0.5 max-w-[210px] truncate text-xs text-slate-500">
-                          {order.full_address}
-                        </div>
+                        {formatRegionLine(order.upazila, order.district) ? (
+                          <>
+                            <div className="text-xs font-semibold text-[#10334B]">
+                              {formatRegionLine(order.upazila, order.district)}
+                            </div>
+                            <div className="mt-0.5 max-w-[210px] truncate text-xs text-slate-500">
+                              {order.full_address}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="max-w-[230px] text-xs leading-relaxed text-[#10334B]">
+                            {order.full_address}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-4 py-3.5 align-top">
@@ -669,9 +681,17 @@ export function OrdersDashboard({
                       <div className="text-slate-700">
                         {detailOrder.order.full_address}
                       </div>
-                      <div className="font-semibold text-[#10334B]">
-                        {detailOrder.order.upazila}, {detailOrder.order.district}
-                      </div>
+                      {formatRegionLine(
+                        detailOrder.order.upazila,
+                        detailOrder.order.district,
+                      ) && (
+                        <div className="font-semibold text-[#10334B]">
+                          {formatRegionLine(
+                            detailOrder.order.upazila,
+                            detailOrder.order.district,
+                          )}
+                        </div>
+                      )}
                       {detailOrder.order.note && (
                         <div className="mt-2 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-900">
                           <span className="font-bold">Note:</span>{" "}

@@ -38,3 +38,12 @@ export function formatDhakaDateTime(dateInput: Date | string): string {
     hour12: true,
   }).format(date);
 }
+
+export function formatRegionLine(
+  upazila?: string | null,
+  district?: string | null,
+): string {
+  return [upazila?.trim() ?? "", district?.trim() ?? ""]
+    .filter((part) => part.length > 0)
+    .join(", ");
+}

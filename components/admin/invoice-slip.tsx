@@ -1,7 +1,13 @@
 import type { AdminOrderListItem } from "@/lib/admin-orders";
-import { formatBdtEnglish, formatDhakaDateTime } from "@/lib/format";
+import {
+  formatBdtEnglish,
+  formatDhakaDateTime,
+  formatRegionLine,
+} from "@/lib/format";
 
 export function CourierInvoiceContent({ order }: { order: AdminOrderListItem }) {
+  const region = formatRegionLine(order.upazila, order.district);
+
   return (
     <div className="rounded-xl border-2 border-[#10334B] bg-white p-5 text-[#102A3D]">
       <div className="flex items-start justify-between border-b-2 border-[#10334B] pb-3">
@@ -41,9 +47,11 @@ export function CourierInvoiceContent({ order }: { order: AdminOrderListItem }) 
           <div className="mt-1 text-xs leading-relaxed text-slate-700">
             {order.full_address}
           </div>
-          <div className="mt-1 text-xs font-semibold text-[#10334B]">
-            {order.upazila}, {order.district}
-          </div>
+          {region && (
+            <div className="mt-1 text-xs font-semibold text-[#10334B]">
+              {region}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-[#F3F8FA] p-3">

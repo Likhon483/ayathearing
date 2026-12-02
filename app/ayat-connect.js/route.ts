@@ -208,6 +208,37 @@ const CONNECTOR_SCRIPT = `(function () {
       errorBox.style.display = "none";
     }
 
+    var LOCK_STORAGE_KEY = "ayat_order_lock";
+    var LOCK_DURATION_MS = 60 * 60 * 1000;
+    var DUPLICATE_LOCK_MSG =
+      "⚠️ আপনি সম্প্রতি একটি অর্ডার করেছেন। অনুগ্রহ করে ১ ঘণ্টা পরে আবার চেষ্টা করুন।";
+
+    function isOrderLocked() {
+      try {
+        var raw = window.localStorage.getItem(LOCK_STORAGE_KEY);
+        if (!raw) return false;
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.expiresAt === "number" && Date.now() < parsed.expiresAt) {
+          return true;
+        }
+        window.localStorage.removeItem(LOCK_STORAGE_KEY);
+      } catch (_err) {
+        // ignore storage errors
+      }
+      return false;
+    }
+
+    function setOrderLock() {
+      try {
+        window.localStorage.setItem(
+          LOCK_STORAGE_KEY,
+          JSON.stringify({ expiresAt: Date.now() + LOCK_DURATION_MS })
+        );
+      } catch (_err) {
+        // ignore storage errors
+      }
+    }
+
     var activeIdempotencyKey = generateId("idem");
     var activeEventId = generateId("evt");
 
@@ -225,6 +256,11 @@ const CONNECTOR_SCRIPT = `(function () {
         return;
       }
 
+      if (isOrderLocked()) {
+        showError(DUPLICATE_LOCK_MSG);
+        return;
+      }
+
       var nameInput = form.querySelector('[name="customer_name"]');
       var phoneInput = form.querySelector('[name="phone"]');
       var districtInput = form.querySelector('[name="district"]');
@@ -239,7 +275,7 @@ const CONNECTOR_SCRIPT = `(function () {
       var upazila = upazilaInput ? upazilaInput.value.trim() : "";
       var fullAddress = addressInput ? addressInput.value.trim() : "";
       var note = noteInput ? noteInput.value.trim() : "";
-      var qty = getQty();
+      var qty = qtyInput ? getQty() : 1;
 
       if (customerName.length < 2) {
         showError("অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন (কমপক্ষে ২ অক্ষর)।");
@@ -251,14 +287,14 @@ const CONNECTOR_SCRIPT = `(function () {
         if (phoneInput) phoneInput.focus();
         return;
       }
-      if (district.length < 2) {
+      if (districtInput && districtInput.hasAttribute("required") && district.length < 2) {
         showError("অনুগ্রহ করে আপনার জেলার নাম লিখুন।");
-        if (districtInput) districtInput.focus();
+        districtInput.focus();
         return;
       }
-      if (upazila.length < 2) {
+      if (upazilaInput && upazilaInput.hasAttribute("required") && upazila.length < 2) {
         showError("অনুগ্রহ করে আপনার উপজেলা বা থানার নাম লিখুন।");
-        if (upazilaInput) upazilaInput.focus();
+        upazilaInput.focus();
         return;
       }
       if (fullAddress.length < 4) {
@@ -291,11 +327,8 @@ const CONNECTOR_SCRIPT = `(function () {
         product_slug: productSlug,
         customer_name: customerName,
         phone: normalizedPhone,
-        district: district,
-        upazila: upazila,
         full_address: fullAddress,
         quantity: qty,
-        note: note || undefined,
         idempotency_key: activeIdempotencyKey,
         event_id: activeEventId,
         fbp: getCookie("_fbp") || undefined,
@@ -303,6 +336,16 @@ const CONNECTOR_SCRIPT = `(function () {
         event_source_url: window.location.href,
         honeypot: hpInput ? hpInput.value : ""
       };
+
+      if (districtInput && district) {
+        payload.district = district;
+      }
+      if (upazilaInput && upazila) {
+        payload.upazila = upazila;
+      }
+      if (noteInput && note) {
+        payload.note = note;
+      }
 
       fetch(apiBase + "/api/orders", {
         method: "POST",
@@ -314,20 +357,29 @@ const CONNECTOR_SCRIPT = `(function () {
         body: JSON.stringify(payload)
       })
         .then(function (res) {
-          return res.json().then(function (body) {
-            return { ok: res.ok, body: body };
+          return res.text().then(function (text) {
+            var body = null;
+            try {
+              body = text ? JSON.parse(text) : null;
+            } catch (_err) {
+              body = null;
+            }
+            return { ok: res.ok, status: res.status, body: body };
           });
         })
         .then(function (result) {
           if (!result.ok || !result.body || !result.body.success) {
-            var errMsg =
-              (result.body && result.body.error) ||
-              "অর্ডার সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।";
+            var fallbackMsg =
+              result.status === 429 || result.status === 409
+                ? DUPLICATE_LOCK_MSG
+                : "অর্ডার সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।";
+            var errMsg = (result.body && result.body.error) || fallbackMsg;
             throw new Error(errMsg);
           }
 
           var data = result.body;
           var serverEventId = data.event_id || activeEventId;
+          setOrderLock();
 
           var storageKey = "ayat_fbq_sent_" + serverEventId;
           var alreadySent = false;
