@@ -74,11 +74,11 @@ export const createOrderSchema = z.object({
       message: "সঠিক বাংলাদেশি মোবাইল নম্বর দিন (013–019 দিয়ে শুরু ১১ সংখ্যা)।",
     }),
   district: z
-    .preprocess((val) => (val == null ? "" : val), z.string().trim().max(100))
+    .preprocess((val) => (val == null ? "" : String(val)), z.string().trim().max(100))
     .optional()
     .default(""),
   upazila: z
-    .preprocess((val) => (val == null ? "" : val), z.string().trim().max(100))
+    .preprocess((val) => (val == null ? "" : String(val)), z.string().trim().max(100))
     .optional()
     .default(""),
   full_address: z
@@ -86,14 +86,17 @@ export const createOrderSchema = z.object({
     .trim()
     .min(4, "অনুগ্রহ করে সম্পূর্ণ ঠিকানা লিখুন।")
     .max(1000),
-  quantity: z.preprocess(
-    (val) => (val === undefined || val === null || val === "" ? 1 : val),
-    z.coerce
-      .number()
-      .int("পরিমাণ পূর্ণসংখ্যা হতে হবে।")
-      .min(1, "পরিমাণ কমপক্ষে ১ হতে হবে।")
-      .max(50, "পরিমাণ অনুমোদিত সীমার চেয়ে বেশি।"),
-  ),
+  quantity: z
+    .preprocess(
+      (val) => (val === undefined || val === null || val === "" ? 1 : val),
+      z.coerce
+        .number()
+        .int("পরিমাণ পূর্ণসংখ্যা হতে হবে।")
+        .min(1, "পরিমাণ কমপক্ষে ১ হতে হবে।")
+        .max(10, "পরিমাণ অনুমোদিত সীমার চেয়ে বেশি।"),
+    )
+    .optional()
+    .default(1),
   note: z.string().trim().max(500).optional().nullable(),
   idempotency_key: z.string().trim().min(8).max(128).optional(),
   event_id: z.string().trim().min(8).max(128).optional(),

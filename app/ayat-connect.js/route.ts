@@ -287,16 +287,6 @@ const CONNECTOR_SCRIPT = `(function () {
         if (phoneInput) phoneInput.focus();
         return;
       }
-      if (districtInput && districtInput.hasAttribute("required") && district.length < 2) {
-        showError("অনুগ্রহ করে আপনার জেলার নাম লিখুন।");
-        districtInput.focus();
-        return;
-      }
-      if (upazilaInput && upazilaInput.hasAttribute("required") && upazila.length < 2) {
-        showError("অনুগ্রহ করে আপনার উপজেলা বা থানার নাম লিখুন।");
-        upazilaInput.focus();
-        return;
-      }
       if (fullAddress.length < 4) {
         showError("অনুগ্রহ করে ডেলিভারির সম্পূর্ণ ঠিকানা লিখুন।");
         if (addressInput) addressInput.focus();
@@ -463,7 +453,7 @@ export async function OPTIONS(request: NextRequest) {
 export async function GET(request: NextRequest) {
   const headers = new Headers({
     "Content-Type": "application/javascript; charset=utf-8",
-    "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+    "Cache-Control": "public, max-age=0, must-revalidate",
   });
   applyCorsHeaders(headers, request);
   return new NextResponse(CONNECTOR_SCRIPT, {
