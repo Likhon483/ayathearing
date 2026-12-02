@@ -1,0 +1,421 @@
+import { NextRequest, NextResponse } from "next/server";
+import { applyCorsHeaders, handleCorsPreflight } from "@/lib/cors";
+
+export const dynamic = "force-dynamic";
+
+const CONNECTOR_SCRIPT = `(function () {
+  "use strict";
+
+  var DEFAULT_API_BASE = "https://app.ayathearingcare.com";
+  var HELPLINE = "01402038494";
+  var BANGLA_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+  var BANGLA_TO_ASCII = {
+    "০": "0", "১": "1", "২": "2", "৩": "3", "৪": "4",
+    "৫": "5", "৬": "6", "৭": "7", "৮": "8", "৯": "9"
+  };
+
+  var scriptEl = document.currentScript || document.querySelector('script[src*="ayat-connect.js"]');
+  var apiBase = DEFAULT_API_BASE;
+  var productSlug = "j-886";
+
+  if (scriptEl) {
+    try {
+      var parsedUrl = new URL(scriptEl.src, window.location.href);
+      apiBase = parsedUrl.origin;
+    } catch (_err) {
+      apiBase = DEFAULT_API_BASE;
+    }
+    var attrSlug = scriptEl.getAttribute("data-product");
+    if (attrSlug && attrSlug.trim()) {
+      productSlug = attrSlug.trim().toLowerCase();
+    }
+  }
+
+  function toBangla(value) {
+    return String(value).replace(/\\d/g, function (d) {
+      return BANGLA_DIGITS[Number(d)] || d;
+    });
+  }
+
+  function toAsciiDigits(value) {
+    return String(value || "").replace(/[০-৯]/g, function (ch) {
+      return BANGLA_TO_ASCII[ch] || ch;
+    });
+  }
+
+  function formatBdt(amount) {
+    var num = Number(amount) || 0;
+    try {
+      return "৳" + toBangla(num.toLocaleString("en-IN"));
+    } catch (_err) {
+      return "৳" + toBangla(num);
+    }
+  }
+
+  function normalizePhone(raw) {
+    var cleaned = toAsciiDigits(raw).replace(/[\\s\\-().]/g, "");
+    if (cleaned.indexOf("+880") === 0) {
+      cleaned = "0" + cleaned.slice(4);
+    } else if (cleaned.indexOf("00880") === 0) {
+      cleaned = "0" + cleaned.slice(5);
+    } else if (cleaned.indexOf("880") === 0 && cleaned.length === 13) {
+      cleaned = "0" + cleaned.slice(3);
+    }
+    return /^01[3-9]\\d{8}$/.test(cleaned) ? cleaned : null;
+  }
+
+  function getCookie(name) {
+    var prefix = name + "=";
+    var parts = (document.cookie || "").split(";");
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].trim();
+      if (part.indexOf(prefix) === 0) {
+        return decodeURIComponent(part.slice(prefix.length));
+      }
+    }
+    return null;
+  }
+
+  function generateId(prefix) {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return prefix + "_" + window.crypto.randomUUID();
+    }
+    return (
+      prefix +
+      "_" +
+      Date.now().toString(36) +
+      "_" +
+      Math.random().toString(36).slice(2, 10)
+    );
+  }
+
+  function setTextAll(selector, text) {
+    if (text === undefined || text === null) return;
+    var nodes = document.querySelectorAll(selector);
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].textContent = String(text);
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function init() {
+    var state = {
+      product: null,
+      submitting: false,
+      firedEvents: {}
+    };
+
+    var form = document.getElementById("ayat-order-form");
+    var qtyInput = form ? form.querySelector('[name="quantity"]') : null;
+
+    function getQty() {
+      if (!qtyInput) return 1;
+      var maxQty = state.product && state.product.max_qty ? state.product.max_qty : (parseInt(qtyInput.getAttribute("max") || "5", 10) || 5);
+      var raw = parseInt(toAsciiDigits(qtyInput.value), 10);
+      if (isNaN(raw) || raw < 1) return 1;
+      if (raw > maxQty) return maxQty;
+      return raw;
+    }
+
+    function updateTotal() {
+      if (!state.product) return;
+      var qty = getQty();
+      var total = state.product.offer_price * qty + state.product.delivery_charge;
+      setTextAll('[data-ayat="total"]', formatBdt(total));
+      var qtyLabel = document.getElementById("ayat-qty-label");
+      if (qtyLabel) {
+        qtyLabel.textContent = toBangla(qty);
+      }
+    }
+
+    function applyProduct(product) {
+      state.product = product;
+      setTextAll('[data-ayat="name"]', product.name);
+      setTextAll('[data-ayat="subtitle"]', product.subtitle);
+      setTextAll('[data-ayat="price"]', formatBdt(product.offer_price));
+      setTextAll('[data-ayat="regular-price"]', formatBdt(product.regular_price));
+      setTextAll(
+        '[data-ayat="delivery"]',
+        product.delivery_charge <= 0 ? "ফ্রি" : formatBdt(product.delivery_charge)
+      );
+      setTextAll('[data-ayat="warranty"]', product.warranty_text);
+      setTextAll('[data-ayat="delivery-time"]', product.delivery_time_text);
+
+      if (qtyInput && product.max_qty) {
+        qtyInput.setAttribute("max", String(product.max_qty));
+        var current = parseInt(toAsciiDigits(qtyInput.value), 10);
+        if (!isNaN(current) && current > product.max_qty) {
+          qtyInput.value = String(product.max_qty);
+        }
+      }
+      updateTotal();
+    }
+
+    fetch(apiBase + "/api/products/" + encodeURIComponent(productSlug), {
+      method: "GET",
+      mode: "cors",
+      credentials: "omit"
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("Product fetch failed");
+        return res.json();
+      })
+      .then(function (data) {
+        if (data && data.slug) {
+          applyProduct(data);
+        }
+      })
+      .catch(function () {
+        // Keep static HTML fallback values if offline
+      });
+
+    if (!form) return;
+
+    if (qtyInput) {
+      qtyInput.addEventListener("input", updateTotal);
+      qtyInput.addEventListener("change", updateTotal);
+    }
+
+    var errorBox = document.createElement("div");
+    errorBox.id = "ayat-form-error";
+    errorBox.setAttribute("role", "alert");
+    errorBox.style.cssText =
+      "display:none;background:#FEF2F2;border:1.5px solid #FCA5A5;color:#991B1B;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:14.5px;font-weight:600;line-height:1.5;";
+
+    var submitBtn = form.querySelector('button[type="submit"], input[type="submit"]');
+    if (submitBtn && submitBtn.parentNode) {
+      submitBtn.parentNode.insertBefore(errorBox, submitBtn);
+    } else {
+      form.appendChild(errorBox);
+    }
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.style.display = "block";
+      errorBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    function clearError() {
+      errorBox.textContent = "";
+      errorBox.style.display = "none";
+    }
+
+    var activeIdempotencyKey = generateId("idem");
+    var activeEventId = generateId("evt");
+
+    form.addEventListener("input", function () {
+      clearError();
+    });
+
+    form.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (state.submitting) return;
+      clearError();
+
+      var hpInput = form.querySelector('[name="honeypot"]');
+      if (hpInput && hpInput.value && hpInput.value.trim().length > 0) {
+        return;
+      }
+
+      var nameInput = form.querySelector('[name="customer_name"]');
+      var phoneInput = form.querySelector('[name="phone"]');
+      var districtInput = form.querySelector('[name="district"]');
+      var upazilaInput = form.querySelector('[name="upazila"]');
+      var addressInput = form.querySelector('[name="full_address"]');
+      var noteInput = form.querySelector('[name="note"]');
+
+      var customerName = nameInput ? nameInput.value.trim() : "";
+      var rawPhone = phoneInput ? phoneInput.value.trim() : "";
+      var normalizedPhone = normalizePhone(rawPhone);
+      var district = districtInput ? districtInput.value.trim() : "";
+      var upazila = upazilaInput ? upazilaInput.value.trim() : "";
+      var fullAddress = addressInput ? addressInput.value.trim() : "";
+      var note = noteInput ? noteInput.value.trim() : "";
+      var qty = getQty();
+
+      if (customerName.length < 2) {
+        showError("অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন (কমপক্ষে ২ অক্ষর)।");
+        if (nameInput) nameInput.focus();
+        return;
+      }
+      if (!normalizedPhone) {
+        showError("অনুগ্রহ করে সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।");
+        if (phoneInput) phoneInput.focus();
+        return;
+      }
+      if (district.length < 2) {
+        showError("অনুগ্রহ করে আপনার জেলার নাম লিখুন।");
+        if (districtInput) districtInput.focus();
+        return;
+      }
+      if (upazila.length < 2) {
+        showError("অনুগ্রহ করে আপনার উপজেলা বা থানার নাম লিখুন।");
+        if (upazilaInput) upazilaInput.focus();
+        return;
+      }
+      if (fullAddress.length < 4) {
+        showError("অনুগ্রহ করে ডেলিভারির সম্পূর্ণ ঠিকানা লিখুন।");
+        if (addressInput) addressInput.focus();
+        return;
+      }
+
+      var maxAllowed = state.product && state.product.max_qty ? state.product.max_qty : 5;
+      if (qty < 1 || qty > maxAllowed) {
+        showError("পরিমাণ ১ থেকে " + toBangla(maxAllowed) + " এর মধ্যে হতে হবে।");
+        if (qtyInput) qtyInput.focus();
+        return;
+      }
+
+      state.submitting = true;
+      var originalBtnHtml = submitBtn ? submitBtn.innerHTML : "";
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.style.opacity = "0.75";
+        submitBtn.style.cursor = "not-allowed";
+        if (submitBtn.tagName === "INPUT") {
+          submitBtn.value = "অর্ডার পাঠানো হচ্ছে...";
+        } else {
+          submitBtn.textContent = "অর্ডার পাঠানো হচ্ছে...";
+        }
+      }
+
+      var payload = {
+        product_slug: productSlug,
+        customer_name: customerName,
+        phone: normalizedPhone,
+        district: district,
+        upazila: upazila,
+        full_address: fullAddress,
+        quantity: qty,
+        note: note || undefined,
+        idempotency_key: activeIdempotencyKey,
+        event_id: activeEventId,
+        fbp: getCookie("_fbp") || undefined,
+        fbc: getCookie("_fbc") || undefined,
+        event_source_url: window.location.href,
+        honeypot: hpInput ? hpInput.value : ""
+      };
+
+      fetch(apiBase + "/api/orders", {
+        method: "POST",
+        mode: "cors",
+        credentials: "omit",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(payload)
+      })
+        .then(function (res) {
+          return res.json().then(function (body) {
+            return { ok: res.ok, body: body };
+          });
+        })
+        .then(function (result) {
+          if (!result.ok || !result.body || !result.body.success) {
+            var errMsg =
+              (result.body && result.body.error) ||
+              "অর্ডার সম্পন্ন করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।";
+            throw new Error(errMsg);
+          }
+
+          var data = result.body;
+          var serverEventId = data.event_id || activeEventId;
+
+          var storageKey = "ayat_fbq_sent_" + serverEventId;
+          var alreadySent = false;
+          try {
+            alreadySent = Boolean(state.firedEvents[serverEventId] || window.sessionStorage.getItem(storageKey));
+          } catch (_err) {
+            alreadySent = Boolean(state.firedEvents[serverEventId]);
+          }
+
+          if (!alreadySent && typeof window.fbq === "function") {
+            state.firedEvents[serverEventId] = true;
+            try {
+              window.sessionStorage.setItem(storageKey, "1");
+            } catch (_err) {
+              // ignore storage errors
+            }
+            window.fbq(
+              "track",
+              "Purchase",
+              {
+                value: data.total_amount,
+                currency: data.currency || "BDT",
+                content_ids: [productSlug],
+                content_type: "product",
+                num_items: qty
+              },
+              { eventID: serverEventId }
+            );
+          }
+
+          var confirmation = document.createElement("div");
+          confirmation.id = "ayat-order-confirmation";
+          confirmation.style.cssText =
+            "background:#FFFFFF;border:2px solid #138B89;border-radius:20px;padding:24px 18px;text-align:center;box-shadow:0 16px 40px rgba(16,51,75,0.18);";
+          confirmation.innerHTML =
+            '<div style="width:58px;height:58px;border-radius:50%;background:#E6F6F5;color:#138B89;display:flex;align-items:center;justify-content:center;margin:0 auto 12px;font-size:30px;font-weight:800;">✓</div>' +
+            '<h3 style="margin:0 0 8px;font-size:22px;font-weight:800;color:#10334B;line-height:1.3;">আলহামদুলিল্লাহ! আপনার অর্ডারটি সম্পন্ন হয়েছে</h3>' +
+            '<p style="margin:0 0 14px;font-size:15px;color:#33495D;line-height:1.5;">আমাদের প্রতিনিধি শীঘ্রই কনফার্মেশনের জন্য আপনার নম্বরে কল করবেন।</p>' +
+            '<div style="background:#F3F8FA;border:1px solid #CFE3EC;border-radius:14px;padding:12px 14px;margin-bottom:14px;">' +
+            '<div style="font-size:13.5px;color:#4A6073;margin-bottom:4px;">অর্ডার নম্বর</div>' +
+            '<div style="font-size:22px;font-weight:800;color:#10334B;letter-spacing:0.5px;">' + escapeHtml(data.order_number) + '</div>' +
+            '<div style="font-size:15px;font-weight:700;color:#138B89;margin-top:6px;">মোট ক্যাশ অন ডেলিভারি: ' + escapeHtml(formatBdt(data.total_amount)) + '</div>' +
+            '</div>' +
+            '<p style="margin:0;font-size:14.5px;color:#10334B;line-height:1.6;">যেকোনো প্রয়োজনে হেল্পলাইন: <a href="tel:' + HELPLINE + '" style="font-weight:800;color:#138B89;text-decoration:underline;">' + HELPLINE + '</a></p>';
+
+          form.parentNode.replaceChild(confirmation, form);
+          confirmation.scrollIntoView({ behavior: "smooth", block: "center" });
+        })
+        .catch(function (err) {
+          state.submitting = false;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.style.opacity = "1";
+            submitBtn.style.cursor = "pointer";
+            if (submitBtn.tagName === "INPUT") {
+              submitBtn.value = "অর্ডার কনফার্ম করুন";
+            } else {
+              submitBtn.innerHTML = originalBtnHtml;
+            }
+          }
+          showError(
+            (err && err.message) ||
+              "অর্ডার পাঠাতে সমস্যা হয়েছে। আবার চেষ্টা করুন অথবা " + HELPLINE + " নম্বরে কল করুন।"
+          );
+        });
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
+`;
+
+export async function OPTIONS(request: NextRequest) {
+  return handleCorsPreflight(request);
+}
+
+export async function GET(request: NextRequest) {
+  const headers = new Headers({
+    "Content-Type": "application/javascript; charset=utf-8",
+    "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+  });
+  applyCorsHeaders(headers, request);
+  return new NextResponse(CONNECTOR_SCRIPT, {
+    status: 200,
+    headers,
+  });
+}

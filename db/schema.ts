@@ -1,0 +1,146 @@
+import {
+  boolean,
+  index,
+  int,
+  mysqlEnum,
+  mysqlTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  varchar,
+} from "drizzle-orm/mysql-core";
+
+export const ORDER_STATUS_VALUES = [
+  "placed",
+  "confirmed",
+  "processing",
+  "shipped",
+  "delivered",
+  "cancelled",
+  "returned",
+] as const;
+
+export type OrderStatus = (typeof ORDER_STATUS_VALUES)[number];
+
+export const META_OUTBOX_STATUS_VALUES = ["pending", "sent", "failed"] as const;
+
+export type MetaOutboxStatus = (typeof META_OUTBOX_STATUS_VALUES)[number];
+
+export const products = mysqlTable(
+  "products",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    slug: varchar("slug", { length: 120 }).notNull(),
+    name: varchar("name", { length: 255 }).notNull(),
+    subtitle: text("subtitle").notNull(),
+    offer_price: int("offer_price").notNull(),
+    regular_price: int("regular_price").notNull(),
+    delivery_charge: int("delivery_charge").notNull().default(0),
+    warranty_text: varchar("warranty_text", { length: 255 }).notNull(),
+    delivery_time_text: varchar("delivery_time_text", { length: 255 }).notNull(),
+    max_qty: int("max_qty").notNull().default(5),
+    is_active: boolean("is_active").notNull().default(true),
+    updated_at: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (table) => [uniqueIndex("products_slug_uidx").on(table.slug)],
+);
+
+export const orders = mysqlTable(
+  "orders",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    order_number: varchar("order_number", { length: 32 }).notNull(),
+    product_id: int("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "restrict" }),
+    product_slug: varchar("product_slug", { length: 120 }).notNull(),
+    product_name: varchar("product_name", { length: 255 }).notNull(),
+    unit_price: int("unit_price").notNull(),
+    quantity: int("quantity").notNull(),
+    delivery_charge: int("delivery_charge").notNull(),
+    total_amount: int("total_amount").notNull(),
+    customer_name: varchar("customer_name", { length: 160 }).notNull(),
+    phone: varchar("phone", { length: 20 }).notNull(),
+    district: varchar("district", { length: 100 }).notNull(),
+    upazila: varchar("upazila", { length: 100 }).notNull(),
+    full_address: text("full_address").notNull(),
+    note: text("note"),
+    status: mysqlEnum("status", ORDER_STATUS_VALUES).notNull().default("placed"),
+    idempotency_key: varchar("idempotency_key", { length: 128 }).notNull(),
+    event_id: varchar("event_id", { length: 128 }).notNull(),
+    fbp: varchar("fbp", { length: 255 }),
+    fbc: varchar("fbc", { length: 255 }),
+    client_ip: varchar("client_ip", { length: 64 }),
+    user_agent: text("user_agent"),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+    updated_at: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("orders_order_number_uidx").on(table.order_number),
+    uniqueIndex("orders_idempotency_key_uidx").on(table.idempotency_key),
+    uniqueIndex("orders_event_id_uidx").on(table.event_id),
+    index("orders_phone_idx").on(table.phone),
+    index("orders_status_idx").on(table.status),
+    index("orders_created_at_idx").on(table.created_at),
+  ],
+);
+
+export const orderStatusHistory = mysqlTable(
+  "order_status_history",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    order_id: int("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    old_status: varchar("old_status", { length: 32 }).notNull(),
+    new_status: varchar("new_status", { length: 32 }).notNull(),
+    changed_by_admin_id: int("changed_by_admin_id"),
+    note: varchar("note", { length: 500 }),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [index("order_status_history_order_id_idx").on(table.order_id)],
+);
+
+export const adminUsers = mysqlTable(
+  "admin_users",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    name: varchar("name", { length: 120 }).notNull(),
+    email: varchar("email", { length: 190 }).notNull(),
+    password_hash: varchar("password_hash", { length: 255 }).notNull(),
+    is_active: boolean("is_active").notNull().default(true),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex("admin_users_email_uidx").on(table.email)],
+);
+
+export const metaEventOutbox = mysqlTable(
+  "meta_event_outbox",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    order_id: int("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    event_name: varchar("event_name", { length: 64 }).notNull(),
+    event_id: varchar("event_id", { length: 128 }).notNull(),
+    payload_json: text("payload_json").notNull(),
+    status: mysqlEnum("status", META_OUTBOX_STATUS_VALUES).notNull().default("pending"),
+    attempts: int("attempts").notNull().default(0),
+    last_error: text("last_error"),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+    sent_at: timestamp("sent_at"),
+  },
+  (table) => [
+    uniqueIndex("meta_event_outbox_event_id_uidx").on(table.event_id),
+    index("meta_event_outbox_status_idx").on(table.status),
+    index("meta_event_outbox_order_id_idx").on(table.order_id),
+  ],
+);
+
+export type ProductRow = typeof products.$inferSelect;
+export type NewProductRow = typeof products.$inferInsert;
+export type OrderRow = typeof orders.$inferSelect;
+export type NewOrderRow = typeof orders.$inferInsert;
+export type OrderStatusHistoryRow = typeof orderStatusHistory.$inferSelect;
+export type AdminUserRow = typeof adminUsers.$inferSelect;
+export type MetaEventOutboxRow = typeof metaEventOutbox.$inferSelect;

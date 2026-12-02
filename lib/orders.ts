@@ -1,0 +1,191 @@
+import crypto from "node:crypto";
+import { and, eq } from "drizzle-orm";
+import { db } from "@/db";
+import {
+  metaEventOutbox,
+  orders,
+  orderStatusHistory,
+  products,
+  type OrderRow,
+} from "@/db/schema";
+import { buildMetaPurchasePayload, dispatchMetaOutboxById } from "@/lib/meta/capi";
+import { toBanglaDigits } from "@/lib/format";
+import { type CreateOrderInput, normalizeBdPhone } from "@/lib/validation";
+
+export class OrderServiceError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = "OrderServiceError";
+    this.statusCode = statusCode;
+  }
+}
+
+export interface CreateOrderMeta {
+  clientIp: string | null;
+  userAgent: string | null;
+  referer: string | null;
+}
+
+export interface CreateOrderResult {
+  orderNumber: string;
+  totalAmount: number;
+  eventId: string;
+  currency: "BDT";
+  deduplicated: boolean;
+}
+
+export async function createCodOrder(
+  input: CreateOrderInput,
+  meta: CreateOrderMeta,
+): Promise<CreateOrderResult> {
+  if (input.honeypot && input.honeypot.trim().length > 0) {
+    throw new OrderServiceError("Invalid order submission.", 400);
+  }
+
+  const normalizedPhone = normalizeBdPhone(input.phone);
+  if (!normalizedPhone) {
+    throw new OrderServiceError(
+      "সঠিক বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।",
+      400,
+    );
+  }
+
+  const idempotencyKey =
+    input.idempotency_key?.trim() || `idem_${crypto.randomUUID()}`;
+
+  const existingByKey = await db
+    .select()
+    .from(orders)
+    .where(eq(orders.idempotency_key, idempotencyKey))
+    .limit(1);
+
+  const existingOrder = existingByKey[0];
+  if (existingOrder) {
+    return {
+      orderNumber: existingOrder.order_number,
+      totalAmount: existingOrder.total_amount,
+      eventId: existingOrder.event_id,
+      currency: "BDT",
+      deduplicated: true,
+    };
+  }
+
+  const productRows = await db
+    .select()
+    .from(products)
+    .where(and(eq(products.slug, input.product_slug), eq(products.is_active, true)))
+    .limit(1);
+
+  const product = productRows[0];
+  if (!product) {
+    throw new OrderServiceError(
+      "দুঃখিত, এই পণ্যটি বর্তমানে অর্ডারের জন্য উপলব্ধ নয়।",
+      404,
+    );
+  }
+
+  if (input.quantity < 1 || input.quantity > product.max_qty) {
+    throw new OrderServiceError(
+      `একবারে সর্বোচ্চ ${toBanglaDigits(product.max_qty)}টি অর্ডার করা যাবে।`,
+      400,
+    );
+  }
+
+  const unitPrice = product.offer_price;
+  const deliveryCharge = product.delivery_charge;
+  const totalAmount = unitPrice * input.quantity + deliveryCharge;
+  const eventId = input.event_id?.trim() || `evt_${crypto.randomUUID()}`;
+  const eventSourceUrl = input.event_source_url?.trim() || meta.referer || null;
+
+  const created = await db.transaction(async (tx) => {
+    const tempOrderNumber = `TMP-${crypto.randomUUID().slice(0, 20)}`;
+
+    const [insertRes] = await tx.insert(orders).values({
+      order_number: tempOrderNumber,
+      product_id: product.id,
+      product_slug: product.slug,
+      product_name: product.name,
+      unit_price: unitPrice,
+      quantity: input.quantity,
+      delivery_charge: deliveryCharge,
+      total_amount: totalAmount,
+      customer_name: input.customer_name.trim(),
+      phone: normalizedPhone,
+      district: input.district.trim(),
+      upazila: input.upazila.trim(),
+      full_address: input.full_address.trim(),
+      note: input.note?.trim() ? input.note.trim() : null,
+      status: "placed",
+      idempotency_key: idempotencyKey,
+      event_id: eventId,
+      fbp: input.fbp?.trim() || null,
+      fbc: input.fbc?.trim() || null,
+      client_ip: meta.clientIp,
+      user_agent: meta.userAgent,
+    });
+
+    const orderId = Number(insertRes.insertId);
+    const orderNumber = `AYAT-${1000 + orderId}`;
+
+    await tx
+      .update(orders)
+      .set({ order_number: orderNumber })
+      .where(eq(orders.id, orderId));
+
+    await tx.insert(orderStatusHistory).values({
+      order_id: orderId,
+      old_status: "new",
+      new_status: "placed",
+      changed_by_admin_id: null,
+      note: "Customer placed COD order",
+    });
+
+    const capiPayload = buildMetaPurchasePayload({
+      eventId,
+      eventTimeUnix: Math.floor(Date.now() / 1000),
+      eventSourceUrl,
+      phone: normalizedPhone,
+      clientIp: meta.clientIp,
+      userAgent: meta.userAgent,
+      fbp: input.fbp,
+      fbc: input.fbc,
+      value: totalAmount,
+      productSlug: product.slug,
+      quantity: input.quantity,
+    });
+
+    const [outboxRes] = await tx.insert(metaEventOutbox).values({
+      order_id: orderId,
+      event_name: "Purchase",
+      event_id: eventId,
+      payload_json: JSON.stringify(capiPayload),
+      status: "pending",
+      attempts: 0,
+    });
+
+    return {
+      orderId,
+      orderNumber,
+      outboxId: Number(outboxRes.insertId),
+    };
+  });
+
+  // Dispatch CAPI asynchronously without failing or delaying the customer response
+  void dispatchMetaOutboxById(created.outboxId).catch((error) => {
+    console.error("[meta-capi] Async dispatch error:", error);
+  });
+
+  return {
+    orderNumber: created.orderNumber,
+    totalAmount,
+    eventId,
+    currency: "BDT",
+    deduplicated: false,
+  };
+}
+
+export type OrderWithMeta = OrderRow & {
+  meta_status: string | null;
+};

@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+:root {
+  --ayat-navy: #10334b;
+  --ayat-teal: #138b89;
+  --ayat-gold: #f5b735;
+  --ayat-bg: #f3f8fa;
+}
+
+body {
+  background-color: var(--ayat-bg);
+  color: #102a3d;
+  font-family:
+    "Plus Jakarta Sans",
+    "Hind Siliguri",
+    "Noto Sans Bengali",
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    sans-serif;
+}
+
+@media print {
+  @page {
+    size: A5 portrait;
+    margin: 10mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+}

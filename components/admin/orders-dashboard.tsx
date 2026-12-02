@@ -1,0 +1,887 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Download,
+  Eye,
+  Phone,
+  Printer,
+  RefreshCw,
+  RotateCw,
+  Search,
+  ShoppingBag,
+  TrendingUp,
+  UserCheck,
+  X,
+} from "lucide-react";
+import { ORDER_STATUS_VALUES, type OrderStatus } from "@/db/schema";
+import type {
+  AdminOrderListItem,
+  DateRangeFilter,
+  OrderKpiSummary,
+} from "@/lib/admin-orders";
+import { formatBdtEnglish, formatDhakaDateTime } from "@/lib/format";
+import { CourierInvoiceContent } from "@/components/admin/invoice-slip";
+import {
+  MetaStatusBadge,
+  ORDER_STATUS_META,
+  OrderStatusBadge,
+} from "@/components/admin/status-badge";
+
+interface OrdersDashboardProps {
+  initialOrders: AdminOrderListItem[];
+  initialSummary: OrderKpiSummary;
+}
+
+interface OrderHistoryEntry {
+  id: number;
+  old_status: string;
+  new_status: string;
+  changed_by_admin_id: number | null;
+  changed_by_name: string | null;
+  note: string | null;
+  created_at: string;
+}
+
+interface OrderDetailResponse {
+  order: AdminOrderListItem & {
+    fbp?: string | null;
+    fbc?: string | null;
+    client_ip?: string | null;
+  };
+  history: OrderHistoryEntry[];
+  metaOutbox: {
+    id: number;
+    event_name: string;
+    event_id: string;
+    status: string;
+    attempts: number;
+    last_error: string | null;
+    created_at: string;
+    sent_at: string | null;
+  } | null;
+}
+
+const DATE_RANGES: Array<{ value: DateRangeFilter; label: string }> = [
+  { value: "today", label: "Today" },
+  { value: "7d", label: "Last 7 Days" },
+  { value: "30d", label: "Last 30 Days" },
+  { value: "all", label: "All Time" },
+];
+
+export function OrdersDashboard({
+  initialOrders,
+  initialSummary,
+}: OrdersDashboardProps) {
+  const [orders, setOrders] = useState<AdminOrderListItem[]>(initialOrders);
+  const [summary, setSummary] = useState<OrderKpiSummary>(initialSummary);
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<OrderStatus | "all">("all");
+  const [rangeFilter, setRangeFilter] = useState<DateRangeFilter>("all");
+  const [loading, setLoading] = useState(false);
+  const [updatingId, setUpdatingId] = useState<number | null>(null);
+  const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(
+    null,
+  );
+
+  // Order detail drawer state
+  const [detailOrder, setDetailOrder] = useState<OrderDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [drawerStatus, setDrawerStatus] = useState<OrderStatus>("placed");
+  const [drawerNote, setDrawerNote] = useState("");
+  const [retryingMeta, setRetryingMeta] = useState(false);
+
+  // Print slip state
+  const [printOrder, setPrintOrder] = useState<AdminOrderListItem | null>(null);
+  const isFirstRender = useRef(true);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(searchInput.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  const showToast = useCallback((type: "ok" | "err", text: string) => {
+    setToast({ type, text });
+    setTimeout(() => {
+      setToast((current) => (current?.text === text ? null : current));
+    }, 4000);
+  }, []);
+
+  const fetchOrders = useCallback(
+    async (opts?: {
+      q?: string;
+      status?: OrderStatus | "all";
+      range?: DateRangeFilter;
+    }) => {
+      const q = opts?.q ?? debouncedQuery;
+      const status = opts?.status ?? statusFilter;
+      const range = opts?.range ?? rangeFilter;
+
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (q) params.set("q", q);
+        if (status !== "all") params.set("status", status);
+        params.set("range", range);
+
+        const res = await fetch(`/api/admin/orders?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          throw new Error("Failed to fetch orders");
+        }
+        const data = (await res.json()) as {
+          orders: AdminOrderListItem[];
+          summary: OrderKpiSummary;
+        };
+        setOrders(data.orders);
+        setSummary(data.summary);
+      } catch {
+        showToast("err", "Failed to refresh orders list.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [debouncedQuery, rangeFilter, showToast, statusFilter],
+  );
+
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    void fetchOrders();
+  }, [fetchOrders]);
+
+  async function openOrderDetail(orderId: number) {
+    setDetailLoading(true);
+    setDetailOrder(null);
+    setDrawerNote("");
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error("Failed to load order details");
+      const data = (await res.json()) as OrderDetailResponse;
+      setDetailOrder(data);
+      setDrawerStatus(data.order.status);
+    } catch {
+      showToast("err", "Could not load order details.");
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  async function handleStatusChange(
+    orderId: number,
+    newStatus: OrderStatus,
+    note?: string,
+  ) {
+    setUpdatingId(orderId);
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: newStatus, note }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error ?? "Update failed");
+      }
+
+      showToast("ok", `Order status updated to ${ORDER_STATUS_META[newStatus].label}.`);
+      await fetchOrders();
+      if (detailOrder && detailOrder.order.id === orderId) {
+        await openOrderDetail(orderId);
+      }
+    } catch (error) {
+      showToast(
+        "err",
+        error instanceof Error ? error.message : "Failed to update order status.",
+      );
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
+  async function handleRetryMeta(orderId: number) {
+    setRetryingMeta(true);
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}/retry-meta`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        status?: string;
+        last_error?: string | null;
+      };
+      if (data.ok) {
+        showToast("ok", "Meta CAPI Purchase event sent successfully.");
+      } else {
+        showToast(
+          "err",
+          data.last_error || "Meta CAPI retry did not succeed.",
+        );
+      }
+      await Promise.all([fetchOrders(), openOrderDetail(orderId)]);
+    } catch {
+      showToast("err", "Failed to retry Meta CAPI event.");
+    } finally {
+      setRetryingMeta(false);
+    }
+  }
+
+  function handlePrintSlip(order: AdminOrderListItem) {
+    setPrintOrder(order);
+    setTimeout(() => {
+      window.print();
+    }, 150);
+  }
+
+  const csvExportHref = (() => {
+    const params = new URLSearchParams();
+    if (debouncedQuery) params.set("q", debouncedQuery);
+    if (statusFilter !== "all") params.set("status", statusFilter);
+    params.set("range", rangeFilter);
+    return `/api/admin/orders/export?${params.toString()}`;
+  })();
+
+  return (
+    <>
+      <div className="no-print space-y-6">
+        {toast && (
+          <div
+            role="status"
+            className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold shadow-lg ${
+              toast.type === "ok"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-rose-200 bg-rose-50 text-rose-800"
+            }`}
+          >
+            {toast.type === "ok" ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+          </div>
+        )}
+
+        {/* Header & Export Actions */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-[#10334B]">
+              Orders Overview
+            </h1>
+            <p className="text-sm text-slate-600">
+              Manage COD orders, courier slips, and Meta CAPI tracking across Bangladesh.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void fetchOrders()}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBE0EB] bg-white px-3.5 py-2 text-sm font-semibold text-[#10334B] shadow-xs transition hover:bg-[#EAF4F8] disabled:opacity-60"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </button>
+            <a
+              href={csvExportHref}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#138B89] px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-[#0F716F]"
+            >
+              <Download className="h-4 w-4" />
+              <span>Export Courier CSV</span>
+            </a>
+          </div>
+        </div>
+
+        {/* KPI Summary Cards */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="rounded-2xl border border-[#D7E6EE] bg-white p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Total Orders
+              </span>
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F4F4] text-[#138B89]">
+                <ShoppingBag className="h-5 w-5" />
+              </span>
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-[#10334B]">
+              {summary.totalOrders.toLocaleString("en-US")}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Within selected date & search filter
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-[#D7E6EE] bg-white p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Total Placed Order Value
+              </span>
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FFF6DF] text-[#B87D0B]">
+                <Clock className="h-5 w-5" />
+              </span>
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-[#10334B]">
+              {formatBdtEnglish(summary.totalPlacedValue)}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Gross COD value across filtered orders
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-[#D7E6EE] bg-white p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Total Delivered Sales Value
+              </span>
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <TrendingUp className="h-5 w-5" />
+              </span>
+            </div>
+            <div className="mt-2 text-3xl font-extrabold text-emerald-700">
+              {formatBdtEnglish(summary.totalDeliveredValue)}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Confirmed revenue from delivered parcels
+            </p>
+          </div>
+        </div>
+
+        {/* Clickable Status Counters */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setStatusFilter("all")}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+              statusFilter === "all"
+                ? "border-[#10334B] bg-[#10334B] text-white shadow-xs"
+                : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
+            }`}
+          >
+            <span>All</span>
+            <span className="rounded-full bg-black/10 px-1.5 py-0.5 text-[11px]">
+              {summary.totalOrders}
+            </span>
+          </button>
+
+          {ORDER_STATUS_VALUES.map((st) => {
+            const meta = ORDER_STATUS_META[st];
+            const active = statusFilter === st;
+            const count = summary.statusCounts[st] ?? 0;
+            return (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                  active
+                    ? "border-[#138B89] bg-[#138B89] text-white shadow-xs"
+                    : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
+                }`}
+              >
+                <span>{meta.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] ${
+                    active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Search & Date Range Bar */}
+        <div className="flex flex-col gap-3 rounded-2xl border border-[#D7E6EE] bg-white p-4 shadow-xs md:flex-row md:items-center md:justify-between">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search by Order # (AYAT-1001), Phone (017...), or Customer Name..."
+              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] py-2.5 pl-10 pr-9 text-sm text-[#10334B] outline-none transition focus:border-[#138B89] focus:bg-white focus:ring-2 focus:ring-[#138B89]/20"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => setSearchInput("")}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {DATE_RANGES.map((dr) => (
+              <button
+                key={dr.value}
+                type="button"
+                onClick={() => setRangeFilter(dr.value)}
+                className={`rounded-xl px-3 py-2 text-xs font-bold transition ${
+                  rangeFilter === dr.value
+                    ? "bg-[#10334B] text-[#F5B735]"
+                    : "bg-[#F3F8FA] text-slate-600 hover:bg-[#E2EFF5] hover:text-[#10334B]"
+                }`}
+              >
+                {dr.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Orders Table */}
+        <div className="overflow-hidden rounded-2xl border border-[#D7E6EE] bg-white shadow-xs">
+          {orders.length === 0 ? (
+            <div className="px-6 py-14 text-center">
+              <ShoppingBag className="mx-auto h-10 w-10 text-slate-300" />
+              <h3 className="mt-3 text-base font-bold text-[#10334B]">
+                No orders found
+              </h3>
+              <p className="mt-1 text-sm text-slate-500">
+                Try clearing your search or selecting a different date/status filter.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#D7E6EE] bg-[#F3F8FA] text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    <th className="px-4 py-3">Order</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Location</th>
+                    <th className="px-4 py-3">Product</th>
+                    <th className="px-4 py-3">COD Total</th>
+                    <th className="px-4 py-3">Meta CAPI</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {orders.map((order) => (
+                    <tr
+                      key={order.id}
+                      className="transition hover:bg-[#F8FBFD]"
+                    >
+                      <td className="whitespace-nowrap px-4 py-3.5 align-top">
+                        <button
+                          type="button"
+                          onClick={() => void openOrderDetail(order.id)}
+                          className="font-extrabold text-[#10334B] hover:text-[#138B89] hover:underline"
+                        >
+                          {order.order_number}
+                        </button>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          {formatDhakaDateTime(order.created_at)}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-[#10334B]">
+                            {order.customer_name}
+                          </span>
+                          {order.phone_order_count > 1 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF6DF] px-2 py-0.5 text-[10px] font-extrabold text-[#9A6700]">
+                              <UserCheck className="h-3 w-3" />
+                              Repeat ({order.phone_order_count}x)
+                            </span>
+                          )}
+                        </div>
+                        <a
+                          href={`tel:${order.phone}`}
+                          className="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold text-[#138B89] hover:underline"
+                        >
+                          <Phone className="h-3 w-3" />
+                          {order.phone}
+                        </a>
+                      </td>
+
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="text-xs font-semibold text-[#10334B]">
+                          {order.upazila}, {order.district}
+                        </div>
+                        <div className="mt-0.5 max-w-[210px] truncate text-xs text-slate-500">
+                          {order.full_address}
+                        </div>
+                      </td>
+
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="max-w-[190px] truncate text-xs font-semibold text-[#10334B]">
+                          {order.product_name}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500">
+                          Qty: <span className="font-bold">{order.quantity}</span>
+                        </div>
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5 align-top">
+                        <div className="font-extrabold text-[#10334B]">
+                          {formatBdtEnglish(order.total_amount)}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {order.delivery_charge <= 0
+                            ? "Free Delivery"
+                            : `+${formatBdtEnglish(order.delivery_charge)} del.`}
+                        </div>
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5 align-top">
+                        <MetaStatusBadge status={order.meta_status} />
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5 align-top">
+                        <select
+                          aria-label={`Change status for ${order.order_number}`}
+                          value={order.status}
+                          disabled={updatingId === order.id}
+                          onChange={(e) =>
+                            void handleStatusChange(
+                              order.id,
+                              e.target.value as OrderStatus,
+                            )
+                          }
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-[#10334B] outline-none transition focus:border-[#138B89] disabled:opacity-50"
+                        >
+                          {ORDER_STATUS_VALUES.map((st) => (
+                            <option key={st} value={st}>
+                              {ORDER_STATUS_META[st].label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      <td className="whitespace-nowrap px-4 py-3.5 text-right align-top">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openOrderDetail(order.id)}
+                            title="View order details"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#10334B] transition hover:bg-[#EAF4F8]"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>View</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePrintSlip(order)}
+                            title="Print COD Courier Invoice"
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#10334B] px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#138B89]"
+                          >
+                            <Printer className="h-3.5 w-3.5" />
+                            <span>Slip</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Order Detail Modal / Drawer */}
+        {(detailLoading || detailOrder) && (
+          <div className="fixed inset-0 z-40 flex items-center justify-end bg-[#10334B]/40 backdrop-blur-xs">
+            <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-200 bg-[#10334B] px-5 py-4 text-white">
+                <div>
+                  <h2 className="text-lg font-extrabold">
+                    {detailOrder
+                      ? `Order ${detailOrder.order.order_number}`
+                      : "Loading Order..."}
+                  </h2>
+                  {detailOrder && (
+                    <p className="text-xs text-[#B8D4E3]">
+                      Placed on {formatDhakaDateTime(detailOrder.order.created_at)}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDetailOrder(null)}
+                  aria-label="Close drawer"
+                  className="rounded-lg p-1.5 text-white/80 hover:bg-white/10 hover:text-white"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {detailLoading || !detailOrder ? (
+                <div className="flex flex-1 items-center justify-center p-8 text-sm text-slate-500">
+                  Loading order details...
+                </div>
+              ) : (
+                <div className="flex-1 space-y-5 overflow-y-auto p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#F3F8FA] p-3.5">
+                    <div className="flex items-center gap-2">
+                      <OrderStatusBadge status={detailOrder.order.status} />
+                      <MetaStatusBadge
+                        status={detailOrder.metaOutbox?.status ?? "pending"}
+                      />
+                      {detailOrder.order.phone_order_count > 1 && (
+                        <span className="rounded-full bg-[#FFF6DF] px-2.5 py-0.5 text-xs font-bold text-[#9A6700]">
+                          Repeat Customer ({detailOrder.order.phone_order_count} orders)
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintSlip(detailOrder.order)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#10334B] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#138B89]"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      <span>Print COD Slip</span>
+                    </button>
+                  </div>
+
+                  {/* Customer & Address */}
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Customer & Delivery Address
+                    </h3>
+                    <div className="mt-2 space-y-1 text-sm">
+                      <div className="font-bold text-[#10334B]">
+                        {detailOrder.order.customer_name}
+                      </div>
+                      <div>
+                        <a
+                          href={`tel:${detailOrder.order.phone}`}
+                          className="font-semibold text-[#138B89] hover:underline"
+                        >
+                          {detailOrder.order.phone}
+                        </a>
+                      </div>
+                      <div className="text-slate-700">
+                        {detailOrder.order.full_address}
+                      </div>
+                      <div className="font-semibold text-[#10334B]">
+                        {detailOrder.order.upazila}, {detailOrder.order.district}
+                      </div>
+                      {detailOrder.order.note && (
+                        <div className="mt-2 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-900">
+                          <span className="font-bold">Note:</span>{" "}
+                          {detailOrder.order.note}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Pricing Breakdown */}
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Order Items & COD Amount
+                    </h3>
+                    <div className="mt-2 space-y-1.5 text-sm">
+                      <div className="flex justify-between">
+                        <span className="font-semibold text-[#10334B]">
+                          {detailOrder.order.product_name} (×{detailOrder.order.quantity})
+                        </span>
+                        <span className="font-bold">
+                          {formatBdtEnglish(
+                            detailOrder.order.unit_price * detailOrder.order.quantity,
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-600">
+                        <span>Delivery Charge</span>
+                        <span>
+                          {detailOrder.order.delivery_charge <= 0
+                            ? "Free"
+                            : formatBdtEnglish(detailOrder.order.delivery_charge)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-extrabold text-[#10334B]">
+                        <span>Total COD Payable</span>
+                        <span className="text-[#138B89]">
+                          {formatBdtEnglish(detailOrder.order.total_amount)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Update Status */}
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Update Order Status
+                    </h3>
+                    <div className="mt-2.5 space-y-2.5">
+                      <select
+                        value={drawerStatus}
+                        onChange={(e) =>
+                          setDrawerStatus(e.target.value as OrderStatus)
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm font-semibold text-[#10334B] outline-none focus:border-[#138B89]"
+                      >
+                        {ORDER_STATUS_VALUES.map((st) => (
+                          <option key={st} value={st}>
+                            {ORDER_STATUS_META[st].label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={drawerNote}
+                        onChange={(e) => setDrawerNote(e.target.value)}
+                        placeholder="Optional internal note (e.g. Steadfast CN#...)"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm text-[#10334B] outline-none focus:border-[#138B89]"
+                      />
+                      <button
+                        type="button"
+                        disabled={updatingId === detailOrder.order.id}
+                        onClick={() =>
+                          void handleStatusChange(
+                            detailOrder.order.id,
+                            drawerStatus,
+                            drawerNote,
+                          )
+                        }
+                        className="w-full rounded-xl bg-[#138B89] px-4 py-2.5 text-sm font-bold text-white transition hover:bg-[#0F716F] disabled:opacity-60"
+                      >
+                        {updatingId === detailOrder.order.id
+                          ? "Saving..."
+                          : "Save Status Update"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Meta CAPI Outbox */}
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                        Meta CAPI Tracking
+                      </h3>
+                      {detailOrder.metaOutbox &&
+                        detailOrder.metaOutbox.status !== "sent" && (
+                          <button
+                            type="button"
+                            disabled={retryingMeta}
+                            onClick={() => void handleRetryMeta(detailOrder.order.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#10334B] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#138B89] disabled:opacity-60"
+                          >
+                            <RotateCw
+                              className={`h-3 w-3 ${retryingMeta ? "animate-spin" : ""}`}
+                            />
+                            <span>Retry CAPI</span>
+                          </button>
+                        )}
+                    </div>
+                    <div className="mt-2 space-y-1 text-xs text-slate-600">
+                      <div>
+                        <span className="font-semibold text-slate-800">Event ID:</span>{" "}
+                        <code className="rounded bg-slate-100 px-1.5 py-0.5">
+                          {detailOrder.order.event_id}
+                        </code>
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800">Attempts:</span>{" "}
+                        {detailOrder.metaOutbox?.attempts ?? 0}
+                      </div>
+                      {detailOrder.metaOutbox?.sent_at && (
+                        <div>
+                          <span className="font-semibold text-slate-800">Sent At:</span>{" "}
+                          {formatDhakaDateTime(detailOrder.metaOutbox.sent_at)}
+                        </div>
+                      )}
+                      {detailOrder.metaOutbox?.last_error && (
+                        <div className="mt-1.5 rounded-lg bg-rose-50 p-2 text-rose-700">
+                          <span className="font-bold">Last Error:</span>{" "}
+                          {detailOrder.metaOutbox.last_error}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Status History Timeline */}
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                      Status History Timeline
+                    </h3>
+                    <div className="mt-3 space-y-3">
+                      {detailOrder.history.map((item) => (
+                        <div
+                          key={item.id}
+                          className="border-l-2 border-[#138B89] pl-3 text-xs"
+                        >
+                          <div className="font-bold text-[#10334B]">
+                            {item.old_status} &rarr; {item.new_status}
+                          </div>
+                          <div className="text-slate-500">
+                            {item.changed_by_name ?? "System"} ·{" "}
+                            {formatDhakaDateTime(item.created_at)}
+                          </div>
+                          {item.note && (
+                            <div className="mt-0.5 text-slate-700">{item.note}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Print Preview Modal (screen only) */}
+        {printOrder && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#10334B]/50 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-base font-extrabold text-[#10334B]">
+                  COD Courier Invoice Slip
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPrintOrder(null)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <CourierInvoiceContent order={printOrder} />
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPrintOrder(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#10334B] px-4 py-2 text-sm font-bold text-white hover:bg-[#138B89]"
+                >
+                  <Printer className="h-4 w-4" />
+                  <span>Print Now</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Print-Only Courier Invoice Sheet */}
+      {printOrder && (
+        <div className="print-only hidden">
+          <CourierInvoiceContent order={printOrder} />
+        </div>
+      )}
+    </>
+  );
+}
