@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { normalizeBdPhone } from "@/lib/validation";
+import { normalizeAsciiDigits, normalizeBdPhone } from "@/lib/validation";
 import { callGeminiWithFallback } from "./gemini-client";
 
 export interface TranscriptMessageItem {
@@ -29,14 +29,31 @@ export interface DetectedWhatsAppOrder {
   note: string | null;
 }
 
+export type OrderDetailField = "name" | "phone" | "address";
+
+export interface ExtractedOrderFields {
+  customerName: string | null;
+  phone: string | null;
+  fullAddress: string | null;
+  allThreePresent: boolean;
+  missingFields: OrderDetailField[];
+  model: string | null;
+}
+
 const geminiDetectionSchema = z.object({
-  confirmed: z.boolean(),
+  confirmed: z.boolean().optional().default(true),
   customer_name: z.string().nullable().optional(),
   phone: z.string().nullable().optional(),
   full_address: z.string().nullable().optional(),
   product_slug: z.string().nullable().optional(),
   quantity: z.coerce.number().int().min(1).max(10).nullable().optional(),
   note: z.string().nullable().optional(),
+});
+
+const geminiOrderFieldsSchema = z.object({
+  customer_name: z.string().nullable().optional(),
+  phone: z.string().nullable().optional(),
+  full_address: z.string().nullable().optional(),
 });
 
 export interface DetectOrderParams {
@@ -46,6 +63,275 @@ export interface DetectOrderParams {
   availableProducts: ActiveProductSummary[];
   apiKey: string;
   fetchFn?: typeof fetch;
+}
+
+const BD_PHONE_IN_TEXT_REGEX =
+  /(?:\+?88)?\s*[0০][1১][3-9৩-৯][\d০-৯\s\-().]{8,14}/g;
+
+/**
+ * Extracts any Bangladeshi mobile number (ASCII `01...` or Bangla `০১...`),
+ * labeled customer name, and labeled address directly from inbound chat messages.
+ */
+export function extractOrderDetailsDeterministic(
+  messages: TranscriptMessageItem[],
+): {
+  customerName: string | null;
+  phone: string | null;
+  fullAddress: string | null;
+  hasContactSignals: boolean;
+} {
+  const inboundTexts = messages
+    .filter((m) => m.direction === "inbound")
+    .map((m) => m.body);
+
+  let foundPhone: string | null = null;
+  let foundName: string | null = null;
+  let foundAddress: string | null = null;
+  let hasContactSignals = false;
+
+  for (const rawBody of inboundTexts) {
+    const asciiCandidateMatches = rawBody.match(BD_PHONE_IN_TEXT_REGEX);
+    if (asciiCandidateMatches) {
+      for (const candidate of asciiCandidateMatches) {
+        const normalized = normalizeBdPhone(candidate);
+        if (normalized) {
+          foundPhone = normalized;
+          hasContactSignals = true;
+        }
+      }
+    }
+
+    const lines = rawBody.split(/\r?\n|[,;|]+/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+
+      const nameMatch = trimmed.match(
+        /^(?:নাম|আমার\s*নাম|name)\s*[:=\-–—]?\s*(.+)$/i,
+      );
+      if (nameMatch?.[1]) {
+        const cleanedName = normalizeAsciiDigits(nameMatch[1])
+          .replace(/[.।]+$/, "")
+          .trim();
+        if (cleanedName.length >= 2 && !normalizeBdPhone(cleanedName)) {
+          foundName = cleanedName.slice(0, 160);
+          hasContactSignals = true;
+        }
+      }
+
+      const addressMatch = trimmed.match(
+        /^(?:ঠিকানা|ডেলিভারি\s*ঠিকানা|address|full\s*address)\s*[:=\-–—]?\s*(.+)$/i,
+      );
+      if (addressMatch?.[1]) {
+        const cleanedAddr = addressMatch[1].replace(/[।]+$/, "").trim();
+        if (cleanedAddr.length >= 4) {
+          foundAddress = cleanedAddr.slice(0, 500);
+          hasContactSignals = true;
+        }
+      }
+    }
+
+    // Also treat explicit district/road multi-line replies or standalone address hints as signals
+    if (
+      /(?:জেলা|থানা|উপজেলা|রোড|বাসা|বাড়ি|বাড়ি|ঢাকা|চট্টগ্রাম|সিলেট|রাজশাহী|খুলনা|বরিশাল|রংপুর|ময়মনসিংহ|মিরপুর|উত্তরা|ধানমন্ডি|district|upazila|road|house)/i.test(
+        rawBody,
+      )
+    ) {
+      hasContactSignals = true;
+    }
+  }
+
+  return {
+    customerName: foundName,
+    phone: foundPhone,
+    fullAddress: foundAddress,
+    hasContactSignals,
+  };
+}
+
+function buildMissingFieldsList(
+  customerName: string | null,
+  phone: string | null,
+  fullAddress: string | null,
+): OrderDetailField[] {
+  const missing: OrderDetailField[] = [];
+  if (!customerName) missing.push("name");
+  if (!phone) missing.push("phone");
+  if (!fullAddress) missing.push("address");
+  return missing;
+}
+
+/**
+ * Extracts Name, Bangladeshi Mobile Number (ASCII or Bangla digits `০১...`), and
+ * Full Delivery Address across multi-turn inbound customer messages.
+ * Used for the Manual Order Workflow (never inserts DB orders automatically).
+ */
+export async function extractOrderContactDetails(params: {
+  messages: TranscriptMessageItem[];
+  apiKey: string;
+  fetchFn?: typeof fetch;
+}): Promise<ExtractedOrderFields> {
+  const { messages, apiKey, fetchFn } = params;
+
+  const deterministic = extractOrderDetailsDeterministic(messages);
+  if (
+    deterministic.customerName &&
+    deterministic.phone &&
+    deterministic.fullAddress
+  ) {
+    return {
+      customerName: deterministic.customerName,
+      phone: deterministic.phone,
+      fullAddress: deterministic.fullAddress,
+      allThreePresent: true,
+      missingFields: [],
+      model: "deterministic",
+    };
+  }
+
+  if (!deterministic.hasContactSignals || !apiKey.trim()) {
+    const missing = buildMissingFieldsList(
+      deterministic.customerName,
+      deterministic.phone,
+      deterministic.fullAddress,
+    );
+    return {
+      customerName: deterministic.customerName,
+      phone: deterministic.phone,
+      fullAddress: deterministic.fullAddress,
+      allThreePresent: missing.length === 0,
+      missingFields: missing,
+      model: null,
+    };
+  }
+
+  const buildTranscript = (maxCount: number) =>
+    messages
+      .slice(-maxCount)
+      .map(
+        (msg) =>
+          `${msg.direction === "inbound" ? "Customer" : "Support"}: ${msg.body}`,
+      )
+      .join("\n");
+
+  const instructionBlock = [
+    "Extract customer order contact details from the WhatsApp conversation below.",
+    "Return ONLY valid JSON: {\"customer_name\": string|null, \"phone\": string|null, \"full_address\": string|null}",
+    "Rules:",
+    "1. Extract ONLY values explicitly provided by the Customer inside their messages (never invent or copy profile name unless stated as customer name).",
+    "2. Accept both English (01...) and Bangla (০১...) digits for phone numbers, and return digits as written or normalized.",
+    "3. Return null for any field not yet shared by the Customer.",
+  ].join("\n");
+
+  const userPrompt = `Conversation:\n${buildTranscript(16)}`;
+  const gemmaPrompt = `${instructionBlock}\n\nConversation (last 6 messages):\n${buildTranscript(6)}`;
+
+  try {
+    const result = await callGeminiWithFallback({
+      apiKey,
+      systemInstruction: instructionBlock,
+      prompt: userPrompt,
+      gemmaPrompt,
+      temperature: 0,
+      responseMimeType: "application/json",
+      timeoutMs: 6_000,
+      fetchFn,
+    });
+
+    if (!result.ok) {
+      const missing = buildMissingFieldsList(
+        deterministic.customerName,
+        deterministic.phone,
+        deterministic.fullAddress,
+      );
+      return {
+        customerName: deterministic.customerName,
+        phone: deterministic.phone,
+        fullAddress: deterministic.fullAddress,
+        allThreePresent: missing.length === 0,
+        missingFields: missing,
+        model: null,
+      };
+    }
+
+    const stripped = result.text
+      .replace(/^```json\s*/i, "")
+      .replace(/```$/i, "")
+      .trim();
+    const jsonMatch = stripped.match(/\{[\s\S]*\}/);
+    const cleaned = jsonMatch ? jsonMatch[0] : stripped;
+    const parsed = geminiOrderFieldsSchema.safeParse(JSON.parse(cleaned));
+
+    const aiName = parsed.success ? parsed.data.customer_name?.trim() : null;
+    const aiPhoneRaw = parsed.success ? parsed.data.phone?.trim() : null;
+    const aiAddress = parsed.success ? parsed.data.full_address?.trim() : null;
+
+    const finalName =
+      deterministic.customerName ||
+      (aiName && aiName.length >= 2 && !normalizeBdPhone(aiName) ? aiName : null);
+    const finalPhone =
+      deterministic.phone || (aiPhoneRaw ? normalizeBdPhone(aiPhoneRaw) : null);
+    const finalAddress =
+      deterministic.fullAddress ||
+      (aiAddress && aiAddress.length >= 4 ? aiAddress : null);
+
+    const missingFields = buildMissingFieldsList(
+      finalName,
+      finalPhone,
+      finalAddress,
+    );
+
+    return {
+      customerName: finalName,
+      phone: finalPhone,
+      fullAddress: finalAddress,
+      allThreePresent: missingFields.length === 0,
+      missingFields,
+      model: result.model,
+    };
+  } catch {
+    const missing = buildMissingFieldsList(
+      deterministic.customerName,
+      deterministic.phone,
+      deterministic.fullAddress,
+    );
+    return {
+      customerName: deterministic.customerName,
+      phone: deterministic.phone,
+      fullAddress: deterministic.fullAddress,
+      allThreePresent: missing.length === 0,
+      missingFields: missing,
+      model: null,
+    };
+  }
+}
+
+export function buildMissingOrderFieldsReply(
+  missingFields: OrderDetailField[],
+): string {
+  const hasName = missingFields.includes("name");
+  const hasPhone = missingFields.includes("phone");
+  const hasAddress = missingFields.includes("address");
+
+  if (hasName && !hasPhone && !hasAddress) {
+    return "আপনার মোবাইল নম্বর ও ঠিকানা পেয়েছি, অর্ডারটি কনফার্ম করতে অনুগ্রহ করে আপনার নামটি লিখে দিন।";
+  }
+  if (!hasName && hasPhone && !hasAddress) {
+    return "আপনার নাম ও ঠিকানা পেয়েছি, অর্ডারটি কনফার্ম করতে অনুগ্রহ করে আপনার সচল ১১ ডিজিটের মোবাইল নাম্বারটি দিন।";
+  }
+  if (!hasName && !hasPhone && hasAddress) {
+    return "আপনার নাম ও মোবাইল নাম্বার পেয়েছি, অর্ডারটি কনফার্ম করতে আপনার সম্পূর্ণ ডেলিভারি ঠিকানাটি দিন (জেলা, থানা ও এলাকা)।";
+  }
+  if (hasName && hasAddress && !hasPhone) {
+    return "মোবাইল নাম্বারটি পেয়েছি, অর্ডারটি কনফার্ম করতে অনুগ্রহ করে আপনার নাম ও সম্পূর্ণ ঠিকানাটি লিখে দিন।";
+  }
+  if (hasPhone && hasAddress && !hasName) {
+    return "নাম পেয়েছি, অর্ডারটি কনফার্ম করতে অনুগ্রহ করে আপনার সচল মোবাইল নাম্বার ও সম্পূর্ণ ঠিকানাটি দিন।";
+  }
+  if (hasName && hasPhone && !hasAddress) {
+    return "ঠিকানাটি পেয়েছি, অর্ডারটি কনফার্ম করতে অনুগ্রহ করে আপনার নাম ও সচল মোবাইল নাম্বারটি দিন।";
+  }
+  return "অর্ডারটি কনফার্ম করতে অনুগ্রহ করে আপনার নাম, সচল মোবাইল নাম্বার ও সম্পূর্ণ ঠিকানাটি দিন।";
 }
 
 export async function detectConfirmedWhatsAppOrder(
@@ -145,7 +431,6 @@ export async function detectConfirmedWhatsAppOrderWithMeta(
       ? normalizeBdPhone(parsed.data.phone)
       : null;
 
-    // Require all 3 complete delivery fields before creating an automatic order
     if (
       customerName.length < 2 ||
       !normalizedPhone ||

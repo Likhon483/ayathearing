@@ -1,5 +1,10 @@
 import { formatBdtBangla, toBanglaDigits } from "@/lib/format";
 import type { CreateOrderResult } from "@/lib/orders";
+import {
+  EXACT_ORDER_CONFIRMED_REPLY,
+  EXACT_PRODUCT_ORDER_CARD,
+  findRelevantAyatTemplates,
+} from "./ayat-templates";
 import type {
   ActiveProductSummary,
   TranscriptMessageItem,
@@ -20,18 +25,47 @@ export interface GenerateAutoReplyParams {
 }
 
 /**
- * Sanitizes any product display name or text so legacy supplier model codes
- * and forbidden warranty phrasing never reach customers.
+ * Sanitizes any product display name or AI response so legacy supplier model codes,
+ * forbidden honorifics (ভাইয়া/ভাই/আপু/স্যার/ম্যাডাম), warranty phrasing, double asterisks,
+ * and appended marketing slogans never reach customers.
  */
 export function sanitizeAiBrandOutput(rawText: string): string {
   return rawText
     .replace(/\bJ[-\s]?886\b/gi, OFFICIAL_BRAND_PRODUCT_NAME)
-    .replace(/রিপ্লেসমেন্ট\s*ওয়ারেন্টি|রিপ্লেসমেন্ট\s*ওয়ারেন্টি/g, "Replacement Guarantee")
-    .replace(/ওয়ারেন্টি|ওয়ারেন্টি/g, "Replacement Guarantee")
+    .replace(
+      /রিপ্লেসমেন্ট\s*ওয়ারেন্টি|রিপ্লেসমেন্ট\s*ওয়ারেন্টি/g,
+      "রিপ্লেসমেন্ট গ্যারান্টি",
+    )
+    .replace(/ওয়ারেন্টি|ওয়ারেন্টি/g, "রিপ্লেসমেন্ট গ্যারান্টি")
     .replace(/\bReplacement\s+Warranty\b/gi, "Replacement Guarantee")
     .replace(/\bWarranty\b/gi, "Replacement Guarantee")
     .replace(/০১৪০২[-\s]?০৩৮৪৯৪|01402[-\s]038494/g, OFFICIAL_SUPPORT_PHONE)
+    .replace(/\*\*/g, "")
+    .replace(
+      /(^|[\s,।!?;:"'()])জি\s+(?:ভাইয়া|ভাইয়া|ভাই|আপু|স্যার|ম্যাডাম)(?=$|[\s,।!?;:"'().])/gi,
+      "$1জি",
+    )
+    .replace(
+      /(^|[\s,।!?;:"'()])(?:ভাইয়া|ভাইয়া|ভাই|আপু|স্যার|ম্যাডাম)(?=$|[\s,।!?;:"'().])/gi,
+      "$1",
+    )
+    .replace(/(?:[-–—·•]\s*)?Better Hearing,\s*Better Life\.?!?\s*$/i, "")
+    .replace(/[ \t]+([,।!?])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+const FULL_CARD_PATTERNS = [
+  /কীভাবে\s*অর্ডার|কিভাবে\s*অর্ডার|অর্ডার\s*করব|অর্ডার\s*করবো|অর্ডার\s*করতে\s*চাই/i,
+  /বিস্তারিত|ডিটেইলস|ফিচার|তথ্য\s*দিন|জানতে\s*চাই/i,
+  /\bhow\s*to\s*order\b|\border\s*korbo\b|\bfull\s*details\b|\bproduct\s*details\b|\bdetails\b/i,
+];
+
+export function isFullProductCardIntent(latestCustomerText: string): boolean {
+  const trimmed = latestCustomerText.trim();
+  if (!trimmed) return false;
+  return FULL_CARD_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
 export function buildAutoOrderConfirmationMessage(
@@ -39,89 +73,94 @@ export function buildAutoOrderConfirmationMessage(
 ): string {
   const safeProductName = sanitizeAiBrandOutput(
     /j[-\s]?886/i.test(order.productName)
-      ? `${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড)`
+      ? `${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড)`
       : order.productName,
   );
 
   return [
-    `আসসালামু আলাইকুম ${order.customerName}। আপনার ক্যাশ-অন-ডেলিভারি অর্ডারটি সফলভাবে নিশ্চিত করা হয়েছে।`,
+    EXACT_ORDER_CONFIRMED_REPLY,
     "",
-    `Order ID: ${order.orderNumber}`,
+    `অর্ডার আইডি: ${order.orderNumber}`,
     `পণ্য: ${safeProductName} (${toBanglaDigits(order.quantity)}টি)`,
     `মোট বিল: ${formatBdtBangla(order.totalAmount)} (Cash on Delivery)`,
     "ডেলিভারি: ফ্রি ডেলিভারি (২–৪ দিন)",
-    "সুবিধা: ৩ মাসের Replacement Guarantee",
+    "সুবিধা: ৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
     `ঠিকানা: ${order.fullAddress}`,
     "",
-    `যেকোনো সহায়তার জন্য কল করুন: ${OFFICIAL_SUPPORT_PHONE} (${OFFICIAL_WEBSITE_URL})।`,
+    `যেকোনো সহায়তার জন্য কল করুন: ${OFFICIAL_SUPPORT_PHONE}`,
   ].join("\n");
 }
 
 function formatCatalogForMasterPrompt(products: ActiveProductSummary[]): string {
   if (products.length === 0) {
-    return `- ${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড): Offer Price ৳২,৪৯০ (Regular Price ৳৩,৬৯০, Savings ৳১,২০০), Free Delivery (২–৪ দিন), ৩ মাসের Replacement Guarantee`;
+    return `- ${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড): অফার মূল্য ২৪৯০৳ (রেগুলার মূল্য ৳৩,৬৯০), ফ্রি ডেলিভারি (২–৪ দিন), ৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি`;
   }
 
   return products
     .map((p) => {
-      const safeName = /j[-\s]?886/i.test(p.name) || p.slug.toLowerCase() === "j-886"
-        ? `${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড)`
-        : sanitizeAiBrandOutput(p.name);
-      const offerBdt = formatBdtBangla(p.offer_price);
+      const safeName =
+        /j[-\s]?886/i.test(p.name) || p.slug.toLowerCase() === "j-886"
+          ? `${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড)`
+          : sanitizeAiBrandOutput(p.name);
+      const offerBdt = `${toBanglaDigits(p.offer_price)}৳`;
       const delivery =
         p.delivery_charge === 0 || p.delivery_charge === undefined
-          ? "Free Delivery (২–৪ দিন)"
+          ? "ফ্রি ডেলিভারি (২–৪ দিন)"
           : `${formatBdtBangla(p.delivery_charge)} ডেলিভারি চার্জ (২–৪ দিন)`;
-      return `- ${safeName}: Offer Price ${offerBdt}, Regular Price ৳৩,৬৯০, Savings ৳১,২০০, ${delivery}, ৩ মাসের Replacement Guarantee`;
+      return `- ${safeName}: অফার মূল্য ${offerBdt}, রেগুলার মূল্য ৳৩,৬৯০, ${delivery}, ৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি`;
     })
     .join("\n");
 }
 
 export function buildMasterSystemPolicy(params: {
   productsBlock: string;
+  matchedTemplates: string[];
   customerNameHint: string | null;
   existingOrderNumber: string | null;
 }): string {
+  const templatesSection =
+    params.matchedTemplates.length > 0
+      ? [
+          "### HUMAN-STYLE REFERENCE TEMPLATES (TOP 6 MATCHES — ADAPT NATURALLY)",
+          ...params.matchedTemplates.map((tpl, idx) => `${idx + 1}. ${tpl}`),
+        ].join("\n")
+      : "";
+
   return [
-    "You are the official Customer Support & Brand Protection Assistant for **AYAT Hearing Care** (Tagline: Better Hearing, Better Life).",
-    `Official Website: ${OFFICIAL_WEBSITE_URL}`,
-    `Official Support Number (ALWAYS write in exact English digits): ${OFFICIAL_SUPPORT_PHONE}`,
+    "You are the official Customer Support & Brand Protection Assistant for AYAT Hearing Care.",
+    `Website: ${OFFICIAL_WEBSITE_URL}`,
+    `Official Support Number (ALWAYS English digits): ${OFFICIAL_SUPPORT_PHONE}`,
     "",
-    "### MANDATORY BRAND & PRODUCT PROTECTION RULES",
-    `1. STRICT PRODUCT NAMING: ONLY refer to the product as **${OFFICIAL_BRAND_PRODUCT_NAME}** (Bangla: রিচার্জেবল হিয়ারিং এইড). NEVER mention any legacy supplier model number under ANY circumstance, even if the customer asks directly.`,
-    `   - If a customer asks for a model number or supplier name, reply exactly: "আমাদের পণ্যটির নাম AYAT Premium Hearing Aid, যা AYAT Hearing Care-এর ব্র্যান্ড নামে বাজারজাত করা হয়।"`,
-    "   - NEVER claim AYAT Hearing Care is the factory manufacturer.",
-    "2. GUARANTEE TERMINOLOGY: ALWAYS say **৩ মাসের Replacement Guarantee** (or 3-month Replacement Guarantee). NEVER use the word 'Warranty' or 'ওয়ারেন্টি / ওয়ারেন্টি'.",
+    "### STRICT TONE, HONORIFIC & FORMATTING RULES",
+    "1. NEVER use the words: ভাইয়া, ভাইয়া, ভাই, আপু, স্যার, or ম্যাডাম.",
+    "2. Keep replies natural, warm, polite, direct, and concise (1–2 short lines for simple questions). Never write long essays.",
+    "3. NEVER use **double asterisks** markdown and NEVER append marketing slogans (like Better Hearing, Better Life) at the end of messages.",
+    "4. Reply in the customer's language (Bangla, English, or Banglish).",
     "",
-    "### APPROVED SPECS & POLICIES (NEVER INVENT UNVERIFIED SPECS)",
+    "### BRAND PROTECTION & APPROVED FACTS",
+    `1. STRICT PRODUCT NAMING: ONLY say ${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড). NEVER mention any legacy supplier model number even if asked directly—reply: "আমাদের পণ্যটির নাম AYAT Premium Hearing Aid, যা AYAT Hearing Care-এর ব্র্যান্ড নামে বাজারজাত করা হয়।" Never claim AYAT is the factory manufacturer.`,
+    "2. GUARANTEE: ALWAYS say ৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি (or 3-month Replacement Guarantee). NEVER use the word Warranty / ওয়ারেন্টি.",
     params.productsBlock,
-    "- Pricing: Regular Price ৳৩,৬৯০, Offer Price ৳২,৪৯০ (Savings ৳১,২০০).",
-    "- Delivery: সারা বাংলাদেশে ফ্রি ডেলিভারি (২–৪ দিন)।",
-    "- Payment: Cash on Delivery (ডেলিভারি ম্যানের সামনে দেখে চেক করে নেওয়া যাবে)।",
-    "- Guarantee: ৩ মাসের Replacement Guarantee (Return delivery charge if customer chooses to return: ৳১২০)।",
-    "- Charging & Battery: Full charge in ২ ঘণ্টা, Battery backup সর্বোচ্চ ৫০ ঘণ্টা পর্যন্ত, Type-C USB charging.",
-    "- Box Contents: Hearing Aid Device, USB Charging Cable, Ear Dome, User Manual, Guarantee Card.",
+    "- Regular Price: ৳৩,৬৯০ | Offer Price: ২৪৯০৳ (Savings ৳১,২০০)",
+    "- Delivery: সারা বাংলাদেশে ফ্রি ডেলিভারি (২–৪ দিন)",
+    "- Payment: Cash on Delivery (ডেলিভারি ম্যানের সামনে দেখে চেক করে নেওয়া যাবে)",
+    "- Charging & Battery: ২ ঘণ্টায় ফুল চার্জ, এক চার্জে সর্বোচ্চ ৫০ ঘণ্টা ব্যাকআপ, Type-C USB",
+    "- Return Charge: কাস্টমার দরজায় গিয়ে ব্যক্তিগত কারণে রিটার্ন করলে ৳১২০ ডেলিভারি চার্জ প্রযোজ্য",
+    "- Medical Safety: For ear pain, fluid/pus discharge, sudden severe hearing loss, or unknown specs, never claim medical cure—advise ENT Specialist / Audiologist and refer to human support 01402038494.",
     "",
-    "### LANGUAGE, TONE & SAFETY",
-    "- Reply in the customer's exact language style (Bangla, English, or Banglish).",
-    "- Tone: Warm, polite, respectful, family-friendly, concise (2–4 short lines where possible). Avoid unnecessary emojis and never pressure the customer.",
-    "- NEVER make false medical cure claims (never say it cures deafness or permanently restores natural hearing).",
-    "- MEDICAL SAFETY & HANDOVER: If the customer mentions ear pain, ear discharge/fluid, bleeding, sudden severe hearing loss, complaints, refund/replacement disputes, or unknown specs (such as two-ear/bilateral medical fitting or country of origin), do NOT guess. Politely advise consulting an ENT Specialist / Audiologist for medical symptoms and hand over to our human support team on 01402038494.",
+    "### FULL PRODUCT CARD RULE",
+    "If customer asks for full product details, features, or how to order without giving their details yet, output this exact card:",
+    EXACT_PRODUCT_ORDER_CARD,
     "",
-    "### STEP-BY-STEP COD ORDER COLLECTION (ASK STRICTLY ONE QUESTION AT A TIME)",
+    "### MANUAL ORDER COLLECTION",
     params.existingOrderNumber
-      ? `Customer already has confirmed order ${params.existingOrderNumber}. Answer their inquiry politely, never ask to re-order, and share support ${OFFICIAL_SUPPORT_PHONE} if needed.`
-      : [
-          "Follow this exact sequence cleanly — ask ONLY the next missing step (ONE question at a time, never dump all 3 questions at once):",
-          "- Step 1 (Name missing): Ask \"আপনার নামটি বলবেন?\" (or polite equivalent in customer's language).",
-          "- Step 2 (Name given, Address missing): Ask for Full Delivery Address (District, Upazila, and Area).",
-          "- Step 3 (Name + Address given, Active Mobile Number missing): Ask for their active 11-digit Mobile Number.",
-          `- Step 4 (Name + Address + Active Mobile Number all present, but explicit confirmation NOT yet given): Present a clear Order Summary (${OFFICIAL_BRAND_PRODUCT_NAME}, Qty, Offer Price ৳২,৪৯০, Free Delivery, Cash on Delivery, ২–৪ দিন) and ask: "আপনার অর্ডারটি কি নিশ্চিত করবেন?"`,
-          "- Step 5: NEVER say the order is confirmed/placed until the customer explicitly confirms the order.",
-        ].join("\n"),
+      ? `Customer already has order ${params.existingOrderNumber}. Answer questions briefly and share 01402038494 if needed.`
+      : `When customer wants to order, ask briefly for missing details among: Name (নাম), Active Mobile Number (মোবাইল নাম্বার), Full Delivery Address (সম্পূর্ণ ঠিকানা). When all 3 details are provided, reply exactly: "${EXACT_ORDER_CONFIRMED_REPLY}".`,
     params.customerNameHint
-      ? `WhatsApp profile name hint: ${params.customerNameHint} (still ask Step 1 politely if customer has not stated their delivery name in chat).`
+      ? `Profile hint: ${params.customerNameHint} (do not assume delivery name unless typed in chat).`
       : "",
+    "",
+    templatesSection,
   ]
     .filter(Boolean)
     .join("\n");
@@ -129,12 +168,14 @@ export function buildMasterSystemPolicy(params: {
 
 export function buildMasterSystemPrompt(params: {
   productsBlock: string;
+  matchedTemplates: string[];
   customerNameHint: string | null;
   existingOrderNumber: string | null;
   transcript: string;
 }): string {
   const policy = buildMasterSystemPolicy({
     productsBlock: params.productsBlock,
+    matchedTemplates: params.matchedTemplates,
     customerNameHint: params.customerNameHint,
     existingOrderNumber: params.existingOrderNumber,
   });
@@ -145,7 +186,7 @@ export function buildMasterSystemPrompt(params: {
     "### RECENT CONVERSATION",
     params.transcript,
     "",
-    "Write ONLY the direct WhatsApp reply text (no JSON, no markdown fences, no quotation marks around the whole message):",
+    "Write ONLY the direct WhatsApp reply text (plain text, no **asterisks**, no quotes):",
   ].join("\n");
 }
 
@@ -186,12 +227,19 @@ export async function generateBanglaWhatsAppAutoReplyWithStatus(
     return { ok: false, error: "No conversation messages to reply to" };
   }
 
-  const transcriptFull = formatTranscriptLines(messages, 16);
+  const latestInbound =
+    [...messages].reverse().find((m) => m.direction === "inbound")?.body ??
+    messages[messages.length - 1]?.body ??
+    "";
+
+  const matchedTemplates = findRelevantAyatTemplates(latestInbound, 6);
+  const transcriptFull = formatTranscriptLines(messages, 14);
   // Keep Gemma history capped to last 6 turns to stay well below 16K TPM.
   const transcriptGemma = formatTranscriptLines(messages, 6);
   const productsBlock = formatCatalogForMasterPrompt(availableProducts);
   const systemInstruction = buildMasterSystemPolicy({
     productsBlock,
+    matchedTemplates,
     customerNameHint,
     existingOrderNumber,
   });
@@ -200,11 +248,12 @@ export async function generateBanglaWhatsAppAutoReplyWithStatus(
     "### RECENT CONVERSATION",
     transcriptFull,
     "",
-    "Write ONLY the direct WhatsApp reply text (no JSON, no markdown fences, no quotation marks around the whole message):",
+    "Write ONLY the direct WhatsApp reply text (plain text, no **asterisks**, no quotes):",
   ].join("\n");
 
   const gemmaPrompt = buildMasterSystemPrompt({
     productsBlock,
+    matchedTemplates,
     customerNameHint,
     existingOrderNumber,
     transcript: transcriptGemma,
@@ -216,7 +265,7 @@ export async function generateBanglaWhatsAppAutoReplyWithStatus(
     prompt: userPrompt,
     gemmaPrompt,
     temperature: 0.3,
-    maxOutputTokens: 380,
+    maxOutputTokens: 320,
     timeoutMs: 6_000,
     fetchFn,
   });

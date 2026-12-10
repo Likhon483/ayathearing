@@ -13,23 +13,24 @@ import {
   type WhatsappMessageRow,
 } from "@/db/schema";
 import { getGeminiApiKey, getWhatsAppConfig } from "@/lib/env";
-import { dispatchMetaOutboxById } from "@/lib/meta/capi";
-import { sendNewOrderTelegramAlert } from "@/lib/notifications/telegram";
+import type { CreateOrderResult, OrdersStore } from "@/lib/orders";
 import {
-  createAdminOrder,
-  type CreateOrderResult,
-  type OrdersStore,
-} from "@/lib/orders";
-import {
-  detectConfirmedWhatsAppOrder,
+  buildMissingOrderFieldsReply,
+  extractOrderContactDetails,
   type ActiveProductSummary,
   type DetectedWhatsAppOrder,
+  type ExtractedOrderFields,
   type TranscriptMessageItem,
 } from "./ai-detector";
 import {
-  buildAutoOrderConfirmationMessage,
   generateBanglaWhatsAppAutoReplyWithStatus,
+  isFullProductCardIntent,
+  sanitizeAiBrandOutput,
 } from "./ai-reply";
+import {
+  EXACT_ORDER_CONFIRMED_REPLY,
+  EXACT_PRODUCT_ORDER_CARD,
+} from "./ayat-templates";
 import { sendWhatsAppTextMessage, type SendWhatsAppResult } from "./client";
 import { withWhatsAppSchemaHealing } from "./schema-guard";
 import {
@@ -94,6 +95,10 @@ export interface WhatsAppStore {
   ): Promise<boolean>;
   hasRecentHumanReply?(conversationId: number, since: Date): Promise<boolean>;
   getOrderNumberById?(orderId: number): Promise<string | null>;
+  updateConversationCustomerName?(
+    conversationId: number,
+    customerName: string,
+  ): Promise<void>;
 }
 
 const drizzleWhatsAppStore: WhatsAppStore = {
@@ -321,6 +326,17 @@ const drizzleWhatsAppStore: WhatsAppStore = {
       .limit(1);
     return rows[0]?.order_number ?? null;
   },
+
+  async updateConversationCustomerName(conversationId, customerName) {
+    const trimmed = customerName.trim().slice(0, 160);
+    if (trimmed.length < 2) return;
+    await withWhatsAppSchemaHealing(async () => {
+      await db
+        .update(whatsappConversations)
+        .set({ customer_name: trimmed })
+        .where(eq(whatsappConversations.id, conversationId));
+    });
+  },
 };
 
 export interface WebhookProcessResult {
@@ -339,6 +355,10 @@ export interface ProcessWebhookDeps {
   geminiApiKey?: string;
   aiAutoReplyEnabled?: boolean;
   whatsappConfig?: { phoneNumberId: string; accessToken: string };
+  extractOrderDetails?: (params: {
+    messages: TranscriptMessageItem[];
+    apiKey: string;
+  }) => Promise<ExtractedOrderFields>;
   detectOrder?: (params: {
     messages: TranscriptMessageItem[];
     customerNameHint: string | null;
@@ -372,27 +392,13 @@ export async function processWhatsAppWebhookPost(
   const store = deps.store ?? drizzleWhatsAppStore;
   const geminiKey = (deps.geminiApiKey ?? getGeminiApiKey()).trim();
   const waCreds = deps.whatsappConfig ?? getWhatsAppConfig();
-  const detector =
-    deps.detectOrder ??
-    ((params) => detectConfirmedWhatsAppOrder(params));
+  const extractOrderDetailsFn =
+    deps.extractOrderDetails ??
+    ((params) => extractOrderContactDetails(params));
   const customGenerateReply = deps.generateReply;
   const sendReplyFn =
     deps.sendWhatsAppReply ??
     ((params) => sendWhatsAppTextMessage(params));
-  const dispatchFn =
-    deps.dispatchOutbox ?? ((outboxId) => dispatchMetaOutboxById(outboxId));
-  const notifyFn =
-    deps.notifyTelegram ??
-    ((order) =>
-      sendNewOrderTelegramAlert({
-        orderNumber: order.orderNumber,
-        productName: order.productName,
-        quantity: order.quantity,
-        totalAmount: order.totalAmount,
-        customerName: order.customerName,
-        phone: order.phone,
-        fullAddress: order.fullAddress,
-      }));
   const recordDiagnosticFn =
     deps.recordDiagnostic ??
     (deps.store ? async () => undefined : recordAiDiagnosticStatus);
@@ -464,8 +470,7 @@ export async function processWhatsAppWebhookPost(
       conversation.status === "closed" || hasRecentHuman;
     const canAutoReply = aiAutoReplyEnabled && !humanTakeoverActive;
 
-    const shouldDetectOrder = conversation.auto_order_id === null;
-    if (!shouldDetectOrder && !canAutoReply) {
+    if (!canAutoReply) {
       if (!aiAutoReplyEnabled) {
         await setDiagnostic("AI Auto-Reply is OFF");
       } else if (conversation.status === "closed") {
@@ -481,132 +486,89 @@ export async function processWhatsAppWebhookPost(
       store.listActiveProducts(),
     ]);
 
-    let newlyCreatedOrder: CreateOrderResult | null = null;
-
-    if (shouldDetectOrder) {
-      const detected = await detector({
-        messages: recentMessages,
-        customerNameHint: conversation.customer_name,
-        waPhone: conversation.wa_phone,
-        availableProducts: activeProducts,
-        apiKey: geminiKey,
-      });
-
-      if (detected) {
-        const createdOrder = await createAdminOrder(
-          {
-            product_slug: detected.productSlug,
-            customer_name: detected.customerName,
-            phone: detected.phone,
-            full_address: detected.fullAddress,
-            district: "",
-            upazila: "",
-            quantity: detected.quantity,
-            discount_amount: 0,
-            note:
-              detected.note ?? "Auto-detected via WhatsApp Cloud API AI detector",
-            order_source: "whatsapp",
-            status: "placed",
-            ctwa_clid: conversation.ctwa_clid,
-            fbclid: null,
-            fbc: null,
-            fbp: null,
-            campaign_id: null,
-            adset_id: null,
-            ad_id: conversation.ad_id,
-            utm_source: conversation.ctwa_clid ? "meta_ctwa" : "whatsapp",
-            utm_medium: "whatsapp",
-          },
-          {
-            adminId: null,
-            idempotencyKey: `wa_auto_${conversation.id}`,
-            historyNote: "Auto-created from confirmed WhatsApp chat via Gemini AI",
-          },
-          deps.ordersStore,
-        );
-
-        if (!createdOrder.deduplicated) {
-          await store.claimAutoOrderForConversation(
-            conversation.id,
-            createdOrder.orderId,
-            detected.customerName,
-          );
-
-          autoOrdersCreated.push(createdOrder);
-          newlyCreatedOrder = createdOrder;
-
-          if (createdOrder.outboxId !== null) {
-            dispatchedOutboxIds.push(createdOrder.outboxId);
-            const outboxId = createdOrder.outboxId;
-            const runBg = async () => {
-              await Promise.allSettled([
-                dispatchFn(outboxId),
-                notifyFn(createdOrder),
-              ]);
-            };
-            if (deps.deferBackground) {
-              deps.deferBackground(runBg);
-            } else {
-              await runBg();
-            }
-          }
-        }
-      }
-    }
-
-    if (!canAutoReply) {
-      if (!aiAutoReplyEnabled) {
-        await setDiagnostic("AI Auto-Reply is OFF");
-      } else if (conversation.status === "closed") {
-        await setDiagnostic("Skipped: Chat closed");
-      } else if (hasRecentHuman) {
-        await setDiagnostic("Skipped: Human takeover active (30m pause)");
-      }
-      continue;
-    }
+    const alreadyConfirmedInChat = recentMessages.some(
+      (msg) =>
+        msg.direction === "outbound" &&
+        msg.body.includes(EXACT_ORDER_CONFIRMED_REPLY),
+    );
 
     let replyTextToSend: string | null = null;
     let winningModel = "ai-reply";
-    if (newlyCreatedOrder) {
-      replyTextToSend = buildAutoOrderConfirmationMessage(newlyCreatedOrder);
-      winningModel = "order-confirmation";
-    } else {
-      const existingOrderNumber =
-        conversation.auto_order_id && store.getOrderNumberById
-          ? await store.getOrderNumberById(conversation.auto_order_id)
-          : null;
 
-      if (customGenerateReply) {
-        const text = await customGenerateReply({
-          messages: recentMessages,
-          customerNameHint: conversation.customer_name,
-          availableProducts: activeProducts,
-          existingOrderNumber,
-          apiKey: geminiKey,
-        });
-        if (!text || !text.trim()) {
-          await setDiagnostic("Gemini returned empty text");
-          continue;
-        }
-        replyTextToSend = text;
-        winningModel = "custom";
-      } else {
-        const genRes = await generateBanglaWhatsAppAutoReplyWithStatus({
-          messages: recentMessages,
-          customerNameHint: conversation.customer_name,
-          availableProducts: activeProducts,
-          existingOrderNumber,
-          apiKey: geminiKey,
-        });
-        if (!genRes.ok) {
-          await setDiagnostic(genRes.error);
-          console.warn(
-            `[whatsapp-ai-reply] Generation failed for ${conversation.wa_phone}: ${genRes.error}`,
+    // Manual Order Workflow: extract Name, Phone (01/০১), and Full Address without creating DB orders automatically.
+    if (!alreadyConfirmedInChat && conversation.auto_order_id === null) {
+      const extracted = await extractOrderDetailsFn({
+        messages: recentMessages,
+        apiKey: geminiKey,
+      });
+
+      if (extracted.allThreePresent && extracted.customerName) {
+        if (
+          (!conversation.customer_name || !conversation.customer_name.trim()) &&
+          store.updateConversationCustomerName
+        ) {
+          await store.updateConversationCustomerName(
+            conversation.id,
+            extracted.customerName,
           );
-          continue;
         }
-        replyTextToSend = genRes.text;
-        winningModel = genRes.model;
+        replyTextToSend = EXACT_ORDER_CONFIRMED_REPLY;
+        winningModel = extracted.model ?? "manual-order-confirm";
+      } else if (
+        extracted.missingFields.length > 0 &&
+        extracted.missingFields.length < 3
+      ) {
+        replyTextToSend = buildMissingOrderFieldsReply(extracted.missingFields);
+        winningModel = extracted.model ?? "order-field-prompt";
+      }
+    }
+
+    if (!replyTextToSend) {
+      if (
+        !customGenerateReply &&
+        !alreadyConfirmedInChat &&
+        isFullProductCardIntent(event.body)
+      ) {
+        replyTextToSend = EXACT_PRODUCT_ORDER_CARD;
+        winningModel = "ayat-product-card";
+      } else {
+        const existingOrderNumber =
+          conversation.auto_order_id && store.getOrderNumberById
+            ? await store.getOrderNumberById(conversation.auto_order_id)
+            : null;
+
+        if (customGenerateReply) {
+          const text = await customGenerateReply({
+            messages: recentMessages,
+            customerNameHint: conversation.customer_name,
+            availableProducts: activeProducts,
+            existingOrderNumber,
+            apiKey: geminiKey,
+          });
+          if (!text || !text.trim()) {
+            await setDiagnostic("Gemini returned empty text");
+            continue;
+          }
+          replyTextToSend = sanitizeAiBrandOutput(text);
+          winningModel = "custom";
+        } else {
+          const genRes = await generateBanglaWhatsAppAutoReplyWithStatus({
+            messages: recentMessages,
+            customerNameHint: conversation.customer_name,
+            availableProducts: activeProducts,
+            existingOrderNumber,
+            apiKey: geminiKey,
+          });
+          if (!genRes.ok) {
+            await setDiagnostic(genRes.error);
+            console.warn(
+              `[whatsapp-ai-reply] Generation failed for ${conversation.wa_phone}: ${genRes.error}`,
+            );
+            continue;
+          }
+          replyTextToSend = genRes.text;
+          winningModel = genRes.model;
+        }
       }
     }
 
@@ -630,11 +592,7 @@ export async function processWhatsAppWebhookPost(
           });
           aiRepliesSent.push(replyTextToSend);
           const tsLabel = new Date().toISOString();
-          await setDiagnostic(
-            newlyCreatedOrder
-              ? `OK via ${winningModel} (${tsLabel}) · Order ${newlyCreatedOrder.orderNumber}`
-              : `OK via ${winningModel} (${tsLabel})`,
-          );
+          await setDiagnostic(`OK via ${winningModel} (${tsLabel})`);
         } else {
           await setDiagnostic(sendRes.error);
           console.warn(
