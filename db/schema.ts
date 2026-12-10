@@ -22,6 +22,10 @@ export const ORDER_STATUS_VALUES = [
 
 export type OrderStatus = (typeof ORDER_STATUS_VALUES)[number];
 
+export const ORDER_SOURCE_VALUES = ["website", "whatsapp", "manual"] as const;
+
+export type OrderSource = (typeof ORDER_SOURCE_VALUES)[number];
+
 export const META_OUTBOX_STATUS_VALUES = ["pending", "sent", "failed"] as const;
 
 export type MetaOutboxStatus = (typeof META_OUTBOX_STATUS_VALUES)[number];
@@ -66,10 +70,21 @@ export const orders = mysqlTable(
     full_address: text("full_address").notNull(),
     note: text("note"),
     status: mysqlEnum("status", ORDER_STATUS_VALUES).notNull().default("placed"),
+    order_source: varchar("order_source", { length: 20 })
+      .$type<OrderSource>()
+      .notNull()
+      .default("website"),
+    ctwa_clid: varchar("ctwa_clid", { length: 255 }),
+    fbclid: varchar("fbclid", { length: 255 }),
     idempotency_key: varchar("idempotency_key", { length: 128 }).notNull(),
     event_id: varchar("event_id", { length: 128 }).notNull(),
     fbp: varchar("fbp", { length: 255 }),
     fbc: varchar("fbc", { length: 255 }),
+    campaign_id: varchar("campaign_id", { length: 100 }),
+    adset_id: varchar("adset_id", { length: 100 }),
+    ad_id: varchar("ad_id", { length: 100 }),
+    utm_source: varchar("utm_source", { length: 100 }),
+    utm_medium: varchar("utm_medium", { length: 100 }),
     client_ip: varchar("client_ip", { length: 64 }),
     user_agent: text("user_agent"),
     created_at: timestamp("created_at").defaultNow().notNull(),
@@ -82,6 +97,7 @@ export const orders = mysqlTable(
     index("orders_phone_idx").on(table.phone),
     index("orders_status_idx").on(table.status),
     index("orders_created_at_idx").on(table.created_at),
+    index("orders_source_created_at_idx").on(table.order_source, table.created_at),
   ],
 );
 

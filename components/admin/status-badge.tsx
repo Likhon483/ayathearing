@@ -1,4 +1,4 @@
-import type { OrderStatus } from "@/db/schema";
+import type { OrderSource, OrderStatus } from "@/db/schema";
 
 export const ORDER_STATUS_META: Record<
   OrderStatus,
@@ -59,6 +59,28 @@ export function OrderStatusBadge({ status }: { status: OrderStatus }) {
   );
 }
 
+export function OrderSourceBadge({ source }: { source: OrderSource }) {
+  if (source === "whatsapp") {
+    return (
+      <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+        WhatsApp
+      </span>
+    );
+  }
+  if (source === "manual") {
+    return (
+      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+        Manual
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-800">
+      Website
+    </span>
+  );
+}
+
 export function MetaStatusBadge({ status }: { status: string }) {
   const normalized = status.toLowerCase();
   if (normalized === "sent") {
@@ -74,6 +96,13 @@ export function MetaStatusBadge({ status }: { status: string }) {
       <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
         <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
         CAPI Failed
+      </span>
+    );
+  }
+  if (normalized === "skipped") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+        CAPI Skipped
       </span>
     );
   }

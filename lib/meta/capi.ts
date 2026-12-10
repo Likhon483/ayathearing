@@ -10,15 +10,20 @@ export const PROCESSING_LEASE_PREFIX = "__PROCESSING__:";
 const PROCESSING_LEASE_MS = 60_000;
 export const DEFAULT_MAX_META_ATTEMPTS = 10;
 
+export type MetaActionSource = "website" | "chat" | "other";
+
 export interface MetaPurchaseEventInput {
   eventId: string;
   eventTimeUnix: number;
+  actionSource?: MetaActionSource;
+  messagingChannel?: "whatsapp";
   eventSourceUrl?: string | null;
   phone: string;
   clientIp?: string | null;
   userAgent?: string | null;
   fbp?: string | null;
   fbc?: string | null;
+  ctwaClid?: string | null;
   value: number;
   productSlug: string;
   quantity: number;
@@ -28,14 +33,16 @@ export interface MetaCapiEventPayload {
   event_name: "Purchase";
   event_time: number;
   event_id: string;
-  action_source: "website";
-  event_source_url: string;
+  action_source: MetaActionSource;
+  messaging_channel?: "whatsapp";
+  event_source_url?: string;
   user_data: {
     ph: [string];
     client_ip_address?: string;
     client_user_agent?: string;
     fbp?: string;
     fbc?: string;
+    ctwa_clid?: string;
   };
   custom_data: {
     currency: "BDT";
@@ -111,6 +118,7 @@ export function buildMetaPurchasePayload(
 ): MetaCapiEventPayload {
   const metaPhone = toMetaBdPhone(input.phone);
   const hashedPhone = sha256Hex(metaPhone);
+  const actionSource: MetaActionSource = input.actionSource ?? "website";
 
   const userData: MetaCapiEventPayload["user_data"] = {
     ph: [hashedPhone],
@@ -128,16 +136,15 @@ export function buildMetaPurchasePayload(
   if (input.fbc && input.fbc.trim()) {
     userData.fbc = input.fbc.trim();
   }
+  if (input.ctwaClid && input.ctwaClid.trim()) {
+    userData.ctwa_clid = input.ctwaClid.trim();
+  }
 
-  return {
+  const payload: MetaCapiEventPayload = {
     event_name: "Purchase",
     event_time: input.eventTimeUnix,
     event_id: input.eventId,
-    action_source: "website",
-    event_source_url:
-      input.eventSourceUrl && input.eventSourceUrl.trim()
-        ? input.eventSourceUrl.trim()
-        : getStoreUrl(),
+    action_source: actionSource,
     user_data: userData,
     custom_data: {
       currency: "BDT",
@@ -147,6 +154,21 @@ export function buildMetaPurchasePayload(
       num_items: input.quantity,
     },
   };
+
+  if (actionSource === "chat" && input.messagingChannel === "whatsapp") {
+    payload.messaging_channel = "whatsapp";
+  }
+
+  if (actionSource === "website") {
+    payload.event_source_url =
+      input.eventSourceUrl && input.eventSourceUrl.trim()
+        ? input.eventSourceUrl.trim()
+        : getStoreUrl();
+  } else if (input.eventSourceUrl && input.eventSourceUrl.trim()) {
+    payload.event_source_url = input.eventSourceUrl.trim();
+  }
+
+  return payload;
 }
 
 const drizzleOutboxRepo: OutboxRepository = {

@@ -21,6 +21,7 @@ export async function GET(request: NextRequest) {
     const data = await queryAdminOrders({
       q: sp.get("q") ?? undefined,
       status: sp.get("status") ?? undefined,
+      source: sp.get("source") ?? undefined,
       range: sp.get("range") ?? undefined,
       limit: 1000,
     });

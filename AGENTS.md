@@ -26,4 +26,12 @@ This repository powers **AYAT Hearing Care** (`https://app.ayathearingcare.com`)
 3. **No Public Signup**: Admin access is strictly via `/admin/login` and seeded/DB-managed `admin_users`. All `/admin/*` pages (except `/admin/login`) and `/api/admin/*` routes must verify the HTTP-only JWT cookie server-side.
 4. **Deduplicated Meta Tracking**: Browser `fbq('track', 'Purchase', ..., { eventID })` fires ONLY after `POST /api/orders` returns `201`/`200` with `event_id`. CAPI uses the identical `event_id` and SHA-256 hashes normalized `8801XXXXXXXXX` phones.
 5. **No Hardcoded Secrets or Prices**: Keep credentials in `.env.local` / Hostinger env vars and product prices in MySQL.
-6. **Verify Before Finishing**: Always run `npm run typecheck`, `npm run lint`, and `npm run build` after changes.
+6. **Verify Before Finishing**: Always run `npm test`, `npm run typecheck`, `npm run lint`, and `npm run build` after changes.
+
+## Pre-Approved Local Verification Commands
+The following workspace-local commands are read-only or codegen-only (they do not mutate live production databases, push to GitHub, or deploy to Hostinger) and are pre-approved to run autonomously without prompting:
+- `npm test`
+- `npm run typecheck`
+- `npm run lint`
+- `npm run build`
+- `npx drizzle-kit generate`

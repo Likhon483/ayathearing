@@ -53,6 +53,16 @@ export function toMetaBdPhone(normalizedLocalPhone: string): string {
   return `88${cleaned}`;
 }
 
+const nullableTrimmedString = (maxLen: number) =>
+  z
+    .preprocess((val) => {
+      if (typeof val !== "string") return null;
+      const trimmed = val.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }, z.string().max(maxLen).nullable())
+    .optional()
+    .default(null);
+
 export const createOrderSchema = z.object({
   product_slug: z
     .string()
@@ -100,13 +110,81 @@ export const createOrderSchema = z.object({
   note: z.string().trim().max(500).optional().nullable(),
   idempotency_key: z.string().trim().min(8).max(128).optional(),
   event_id: z.string().trim().min(8).max(128).optional(),
-  fbp: z.string().trim().max(255).optional().nullable(),
-  fbc: z.string().trim().max(255).optional().nullable(),
+  fbp: nullableTrimmedString(255),
+  fbc: nullableTrimmedString(255),
+  fbclid: nullableTrimmedString(255),
+  campaign_id: nullableTrimmedString(100),
+  adset_id: nullableTrimmedString(100),
+  ad_id: nullableTrimmedString(100),
+  utm_source: nullableTrimmedString(100),
+  utm_medium: nullableTrimmedString(100),
   event_source_url: z.string().trim().max(2048).optional().nullable(),
   honeypot: z.string().optional().nullable(),
 });
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
+
+export const createAdminOrderSchema = z.object({
+  product_slug: z.string().trim().min(1, "Please select a product.").max(120),
+  customer_name: z
+    .string()
+    .trim()
+    .min(2, "Customer name must be at least 2 characters.")
+    .max(160),
+  phone: z
+    .string()
+    .trim()
+    .min(11, "Enter a valid 11-digit Bangladeshi mobile number.")
+    .max(24)
+    .refine((val) => normalizeBdPhone(val) !== null, {
+      message: "Enter a valid Bangladeshi mobile number (starts with 013–019).",
+    }),
+  full_address: z
+    .string()
+    .trim()
+    .min(4, "Full delivery address is required.")
+    .max(1000),
+  district: z
+    .preprocess((val) => (val == null ? "" : String(val)), z.string().trim().max(100))
+    .optional()
+    .default(""),
+  upazila: z
+    .preprocess((val) => (val == null ? "" : String(val)), z.string().trim().max(100))
+    .optional()
+    .default(""),
+  quantity: z.coerce
+    .number()
+    .int("Quantity must be an integer.")
+    .min(1, "Quantity must be at least 1.")
+    .max(10, "Quantity cannot exceed 10.")
+    .default(1),
+  delivery_charge: z
+    .preprocess(
+      (val) => (val === undefined || val === null || val === "" ? undefined : val),
+      z.coerce.number().int().min(0).max(50_000).optional(),
+    ),
+  discount_amount: z
+    .preprocess(
+      (val) => (val === undefined || val === null || val === "" ? 0 : val),
+      z.coerce.number().int().min(0).max(500_000),
+    )
+    .optional()
+    .default(0),
+  note: nullableTrimmedString(500),
+  order_source: z.enum(["whatsapp", "manual"]).default("whatsapp"),
+  status: z.enum(["placed", "confirmed", "cancelled"]).default("placed"),
+  ctwa_clid: nullableTrimmedString(255),
+  fbclid: nullableTrimmedString(255),
+  fbc: nullableTrimmedString(255),
+  fbp: nullableTrimmedString(255),
+  campaign_id: nullableTrimmedString(100),
+  adset_id: nullableTrimmedString(100),
+  ad_id: nullableTrimmedString(100),
+  utm_source: nullableTrimmedString(100),
+  utm_medium: nullableTrimmedString(100),
+});
+
+export type CreateAdminOrderInput = z.infer<typeof createAdminOrderSchema>;
 
 export const adminLoginSchema = z.object({
   email: z.string().trim().email("Enter a valid email address."),

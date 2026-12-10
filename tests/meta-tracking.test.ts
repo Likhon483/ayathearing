@@ -10,6 +10,7 @@ import {
 import { GET as getConnectorScript } from "../app/ayat-connect.js/route";
 import { getPool } from "../db";
 import type { OrderRow, ProductRow } from "../db/schema";
+import { hasConfirmedAttribution } from "../lib/admin-orders";
 import {
   buildMetaPurchasePayload,
   dispatchMetaOutboxById,
@@ -20,11 +21,13 @@ import {
   sanitizeOutboxErrorForUi,
 } from "../lib/meta/capi";
 import {
+  createAdminOrder,
   createCodOrder,
   OrderServiceError,
   type OrdersStore,
 } from "../lib/orders";
 import {
+  createAdminOrderSchema,
   createOrderSchema,
   normalizeBdPhone,
   toMetaBdPhone,
@@ -534,7 +537,7 @@ test("ayat-connect.js enforces browser deduplication, server event_id, and serve
   assert.equal(blockedCalls.length, 0);
 });
 
-test("createCodOrder enforces idempotency deduplication, authoritative pricing, and 1-hour duplicate block", async () => {
+function createMockOrdersStore() {
   const storedOrders: OrderRow[] = [];
   const storedOutbox: Array<{ id: number; eventId: string; capiPayloadJson: string }> = [];
 
@@ -553,7 +556,7 @@ test("createCodOrder enforces idempotency deduplication, authoritative pricing, 
     updated_at: new Date(),
   };
 
-  const mockStore: OrdersStore = {
+  const store: OrdersStore = {
     async findByIdempotencyKey(idempotencyKey) {
       return storedOrders.find((o) => o.idempotency_key === idempotencyKey) ?? null;
     },
@@ -569,9 +572,15 @@ test("createCodOrder enforces idempotency deduplication, authoritative pricing, 
     async findActiveProductBySlug(slug) {
       return slug === mockProduct.slug ? mockProduct : null;
     },
-    async createOrderWithOutbox({ orderValues, capiPayloadJson, eventId }) {
+    async createOrderWithOutbox({
+      orderValues,
+      resolveEventId,
+      buildCapiPayloadJson,
+      enqueueOutbox,
+    }) {
       const id = storedOrders.length + 1;
       const orderNumber = `AYAT-${1000 + id}`;
+      const eventId = resolveEventId(id);
       const now = new Date();
       storedOrders.push({
         id,
@@ -589,35 +598,55 @@ test("createCodOrder enforces idempotency deduplication, authoritative pricing, 
         upazila: orderValues.upazila ?? "",
         full_address: orderValues.full_address,
         note: orderValues.note ?? null,
-        status: "placed",
+        status: orderValues.status ?? "placed",
+        order_source: orderValues.order_source ?? "website",
+        ctwa_clid: orderValues.ctwa_clid ?? null,
+        fbclid: orderValues.fbclid ?? null,
         idempotency_key: orderValues.idempotency_key,
-        event_id: orderValues.event_id,
+        event_id: eventId,
         fbp: orderValues.fbp ?? null,
         fbc: orderValues.fbc ?? null,
+        campaign_id: orderValues.campaign_id ?? null,
+        adset_id: orderValues.adset_id ?? null,
+        ad_id: orderValues.ad_id ?? null,
+        utm_source: orderValues.utm_source ?? null,
+        utm_medium: orderValues.utm_medium ?? null,
         client_ip: orderValues.client_ip ?? null,
         user_agent: orderValues.user_agent ?? null,
         created_at: now,
         updated_at: now,
       });
-      const outboxId = storedOutbox.length + 1;
-      storedOutbox.push({ id: outboxId, eventId, capiPayloadJson });
-      return { orderId: id, orderNumber, outboxId };
+
+      let outboxId: number | null = null;
+      if (enqueueOutbox) {
+        outboxId = storedOutbox.length + 1;
+        storedOutbox.push({
+          id: outboxId,
+          eventId,
+          capiPayloadJson: buildCapiPayloadJson(eventId),
+        });
+      }
+      return { orderId: id, orderNumber, eventId, outboxId };
     },
   };
 
+  return { store, storedOrders, storedOutbox };
+}
+
+test("createCodOrder enforces idempotency deduplication, authoritative pricing, and 1-hour duplicate block", async () => {
+  const { store: mockStore, storedOrders, storedOutbox } = createMockOrdersStore();
+
   const first = await createCodOrder(
-    {
+    createOrderSchema.parse({
       product_slug: "j-886",
       customer_name: "রহিম উদ্দিন",
       phone: "01712345678",
-      district: "",
-      upazila: "",
       full_address: "ঢাকা মিরপুর ১০",
       quantity: 2,
       idempotency_key: "idem_key_001",
       event_id: "evt_order_001",
       fbp: "fb.1.1700000000.111",
-    },
+    }),
     { clientIp: "103.10.20.99", userAgent: "TestAgent", referer: "https://ayathearingcare.com/" },
     mockStore,
   );
@@ -641,17 +670,15 @@ test("createCodOrder enforces idempotency deduplication, authoritative pricing, 
 
   // Same idempotency_key returns deduplicated: true without creating a second order or outbox row
   const retried = await createCodOrder(
-    {
+    createOrderSchema.parse({
       product_slug: "j-886",
       customer_name: "রহিম উদ্দিন",
       phone: "01712345678",
-      district: "",
-      upazila: "",
       full_address: "ঢাকা মিরপুর ১০",
       quantity: 2,
       idempotency_key: "idem_key_001",
       event_id: "evt_order_001",
-    },
+    }),
     { clientIp: "103.10.20.99", userAgent: "TestAgent", referer: null },
     mockStore,
   );
@@ -664,22 +691,161 @@ test("createCodOrder enforces idempotency deduplication, authoritative pricing, 
   await assert.rejects(
     () =>
       createCodOrder(
-        {
+        createOrderSchema.parse({
           product_slug: "j-886",
           customer_name: "রহিম উদ্দিন",
           phone: "01712345678",
-          district: "",
-          upazila: "",
           full_address: "ঢাকা মিরপুর ১০",
           quantity: 1,
           idempotency_key: "idem_key_002",
           event_id: "evt_order_002",
-        },
+        }),
         { clientIp: "103.10.20.99", userAgent: "TestAgent", referer: null },
         mockStore,
       ),
     (err: unknown) => err instanceof OrderServiceError && err.statusCode === 429,
   );
+});
+
+test("WhatsApp and Manual orders isolate wa_ vs web_ event_id, handle attribution, and suppress CAPI when cancelled", async () => {
+  const { store, storedOrders, storedOutbox } = createMockOrdersStore();
+
+  // 1. WhatsApp order WITH ctwa_clid -> action_source: "chat", messaging_channel: "whatsapp", wa_1_purchase
+  const waAttributed = await createAdminOrder(
+    createAdminOrderSchema.parse({
+      product_slug: "j-886",
+      customer_name: "নাসির আহমেদ",
+      phone: "01812345678",
+      full_address: "উত্তরা সেক্টর ৭, ঢাকা",
+      quantity: 2,
+      delivery_charge: 60,
+      discount_amount: 100,
+      order_source: "whatsapp",
+      status: "confirmed",
+      ctwa_clid: "ctwa_click_xyz_999",
+      campaign_id: "camp_123",
+    }),
+    { adminId: 1 },
+    store,
+  );
+
+  assert.equal(waAttributed.orderId, 1);
+  assert.equal(waAttributed.eventId, "wa_1_purchase");
+  assert.equal(waAttributed.totalAmount, 2490 * 2 + 60 - 100);
+  assert.equal(waAttributed.outboxId, 1);
+  assert.equal(hasConfirmedAttribution(storedOrders[0]!), true);
+
+  const payload1 = JSON.parse(storedOutbox[0]!.capiPayloadJson) as {
+    event_id: string;
+    action_source: string;
+    messaging_channel?: string;
+    user_data: { ph: string[]; ctwa_clid?: string };
+    custom_data: { value: number; currency: string; num_items: number };
+  };
+  assert.equal(payload1.event_id, "wa_1_purchase");
+  assert.equal(payload1.action_source, "chat");
+  assert.equal(payload1.messaging_channel, "whatsapp");
+  assert.equal(payload1.user_data.ctwa_clid, "ctwa_click_xyz_999");
+  assert.equal(payload1.custom_data.value, 4940);
+  assert.equal(payload1.custom_data.currency, "BDT");
+
+  // 2. Unattributed WhatsApp order (no click IDs) -> nulls preserved, action_source: "other", Unattributed
+  const waUnattributed = await createAdminOrder(
+    createAdminOrderSchema.parse({
+      product_slug: "j-886",
+      customer_name: "জামাল হোসেন",
+      phone: "01912345678",
+      full_address: "চকবাজার, চট্টগ্রাম",
+      quantity: 1,
+      order_source: "whatsapp",
+      status: "placed",
+      ctwa_clid: "",
+      fbclid: "",
+    }),
+    { adminId: 1 },
+    store,
+  );
+
+  assert.equal(waUnattributed.orderId, 2);
+  assert.equal(waUnattributed.eventId, "wa_2_purchase");
+  assert.equal(storedOrders[1]?.ctwa_clid, null);
+  assert.equal(storedOrders[1]?.campaign_id, null);
+  assert.equal(hasConfirmedAttribution(storedOrders[1]!), false);
+
+  const payload2 = JSON.parse(storedOutbox[1]!.capiPayloadJson) as {
+    action_source: string;
+    messaging_channel?: string;
+    user_data: { ctwa_clid?: string };
+  };
+  assert.equal(payload2.action_source, "other");
+  assert.equal(payload2.messaging_channel, undefined);
+  assert.equal(payload2.user_data.ctwa_clid, undefined);
+
+  // 3. Cancelled initial status -> CAPI outbox suppressed completely
+  const waCancelled = await createAdminOrder(
+    createAdminOrderSchema.parse({
+      product_slug: "j-886",
+      customer_name: "ক্যান্সেল টেস্ট",
+      phone: "01612345678",
+      full_address: "রাজশাহী সদর",
+      quantity: 1,
+      order_source: "manual",
+      status: "cancelled",
+    }),
+    { adminId: 1 },
+    store,
+  );
+
+  assert.equal(waCancelled.orderId, 3);
+  assert.equal(waCancelled.eventId, "wa_3_purchase");
+  assert.equal(waCancelled.outboxId, null);
+  assert.equal(storedOutbox.length, 2);
+
+  // 4. Website order without client event_id uses web_<id>_purchase (strictly isolated from wa_)
+  const webOrder = await createCodOrder(
+    createOrderSchema.parse({
+      product_slug: "j-886",
+      customer_name: "ওয়েব কাস্টমার",
+      phone: "01512345678",
+      full_address: "সিলেট সদর",
+    }),
+    { clientIp: "103.10.20.77", userAgent: "Mozilla/5.0", referer: "https://ayathearingcare.com/" },
+    store,
+  );
+  assert.equal(webOrder.orderId, 4);
+  assert.equal(webOrder.eventId, "web_4_purchase");
+  assert.notEqual(webOrder.eventId, waAttributed.eventId);
+
+  // 5. Outbox idempotency: dispatching wa_1_purchase twice sends to Meta only once
+  const { repo: outboxRepo } = createInMemoryOutboxRepo([
+    {
+      id: 1,
+      event_id: storedOutbox[0]!.eventId,
+      payload_json: storedOutbox[0]!.capiPayloadJson,
+      status: "pending",
+      attempts: 0,
+      last_error: null,
+    },
+  ]);
+
+  let metaSendCount = 0;
+  const mockMetaFetch: typeof fetch = async () => {
+    metaSendCount += 1;
+    return new Response(JSON.stringify({ events_received: 1 }), { status: 200 });
+  };
+  const capiDeps = {
+    repo: outboxRepo,
+    fetchFn: mockMetaFetch,
+    metaConfig: () => ({
+      pixelId: "995821043491615",
+      accessToken: "token",
+      testEventCode: "",
+    }),
+  };
+
+  assert.equal(await dispatchMetaOutboxById(1, { deps: capiDeps }), true);
+  assert.equal(await dispatchMetaOutboxById(1, { deps: capiDeps }), true);
+  assert.equal(metaSendCount, 1);
 });
 
 test("META_TEST_EVENT_CODE is omitted when empty and access_token stays out of Graph URL", async () => {

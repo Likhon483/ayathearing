@@ -338,6 +338,20 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
         honeypot: hpInput ? hpInput.value : ""
       };
 
+      try {
+        var qs = new URLSearchParams(window.location.search || "");
+        var fbclidParam = qs.get("fbclid");
+        var utmSourceParam = qs.get("utm_source");
+        var utmMediumParam = qs.get("utm_medium");
+        var utmCampaignParam = qs.get("utm_campaign");
+        if (fbclidParam && fbclidParam.trim()) payload.fbclid = fbclidParam.trim();
+        if (utmSourceParam && utmSourceParam.trim()) payload.utm_source = utmSourceParam.trim();
+        if (utmMediumParam && utmMediumParam.trim()) payload.utm_medium = utmMediumParam.trim();
+        if (utmCampaignParam && utmCampaignParam.trim()) payload.campaign_id = utmCampaignParam.trim();
+      } catch (_err) {
+        // ignore URLSearchParams errors
+      }
+
       if (districtInput && district) {
         payload.district = district;
       }

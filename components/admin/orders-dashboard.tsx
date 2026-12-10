@@ -9,7 +9,9 @@ import {
   Clock,
   Download,
   Eye,
+  MessageCircle,
   Phone,
+  Plus,
   Printer,
   RefreshCw,
   RotateCw,
@@ -19,11 +21,18 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { ORDER_STATUS_VALUES, type OrderStatus } from "@/db/schema";
+import {
+  ORDER_SOURCE_VALUES,
+  ORDER_STATUS_VALUES,
+  type OrderSource,
+  type OrderStatus,
+} from "@/db/schema";
 import type {
   AdminOrderListItem,
   DateRangeFilter,
   OrderKpiSummary,
+  OrderReportingSummary,
+  OrderSourceFilter,
 } from "@/lib/admin-orders";
 import {
   formatBdtEnglish,
@@ -31,15 +40,23 @@ import {
   formatRegionLine,
 } from "@/lib/format";
 import { CourierInvoiceContent } from "@/components/admin/invoice-slip";
+import { OrdersReportingPanels } from "@/components/admin/orders-reporting-panels";
 import {
   MetaStatusBadge,
   ORDER_STATUS_META,
+  OrderSourceBadge,
   OrderStatusBadge,
 } from "@/components/admin/status-badge";
+import {
+  type AdminProductOption,
+  WhatsappOrderModal,
+} from "@/components/admin/whatsapp-order-modal";
 
 interface OrdersDashboardProps {
   initialOrders: AdminOrderListItem[];
   initialSummary: OrderKpiSummary;
+  initialReporting: OrderReportingSummary;
+  products: AdminProductOption[];
 }
 
 interface OrderHistoryEntry {
@@ -78,16 +95,28 @@ const DATE_RANGES: Array<{ value: DateRangeFilter; label: string }> = [
   { value: "all", label: "All Time" },
 ];
 
+const SOURCE_LABELS: Record<OrderSource, string> = {
+  website: "Website",
+  whatsapp: "WhatsApp",
+  manual: "Manual",
+};
+
 export function OrdersDashboard({
   initialOrders,
   initialSummary,
+  initialReporting,
+  products,
 }: OrdersDashboardProps) {
   const [orders, setOrders] = useState<AdminOrderListItem[]>(initialOrders);
   const [summary, setSummary] = useState<OrderKpiSummary>(initialSummary);
+  const [reporting, setReporting] =
+    useState<OrderReportingSummary>(initialReporting);
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "all">("all");
+  const [sourceFilter, setSourceFilter] = useState<OrderSourceFilter>("all");
   const [rangeFilter, setRangeFilter] = useState<DateRangeFilter>("all");
+  const [createModalOpen, setCreateModalOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [toast, setToast] = useState<{ type: "ok" | "err"; text: string } | null>(
@@ -208,11 +237,13 @@ export function OrdersDashboard({
     async (opts?: {
       q?: string;
       status?: OrderStatus | "all";
+      source?: OrderSourceFilter;
       range?: DateRangeFilter;
       isPoll?: boolean;
     }) => {
       const q = opts?.q ?? debouncedQuery;
       const status = opts?.status ?? statusFilter;
+      const source = opts?.source ?? sourceFilter;
       const range = opts?.range ?? rangeFilter;
 
       if (!opts?.isPoll) {
@@ -222,6 +253,7 @@ export function OrdersDashboard({
         const params = new URLSearchParams();
         if (q) params.set("q", q);
         if (status !== "all") params.set("status", status);
+        if (source !== "all") params.set("source", source);
         params.set("range", range);
 
         const res = await fetch(`/api/admin/orders?${params.toString()}`, {
@@ -233,6 +265,7 @@ export function OrdersDashboard({
         const data = (await res.json()) as {
           orders: AdminOrderListItem[];
           summary: OrderKpiSummary;
+          reporting: OrderReportingSummary;
         };
 
         const batchMaxId = data.orders.reduce(
@@ -272,6 +305,7 @@ export function OrdersDashboard({
 
         setOrders(data.orders);
         setSummary(data.summary);
+        setReporting(data.reporting);
       } catch {
         if (!opts?.isPoll) {
           showToast("err", "Failed to refresh orders list.");
@@ -282,7 +316,7 @@ export function OrdersDashboard({
         }
       }
     },
-    [debouncedQuery, playOrderChime, rangeFilter, showToast, statusFilter],
+    [debouncedQuery, playOrderChime, rangeFilter, showToast, sourceFilter, statusFilter],
   );
 
   useEffect(() => {
@@ -390,6 +424,7 @@ export function OrdersDashboard({
     const params = new URLSearchParams();
     if (debouncedQuery) params.set("q", debouncedQuery);
     if (statusFilter !== "all") params.set("status", statusFilter);
+    if (sourceFilter !== "all") params.set("source", sourceFilter);
     params.set("range", rangeFilter);
     return `/api/admin/orders/export?${params.toString()}`;
   })();
@@ -426,6 +461,15 @@ export function OrdersDashboard({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#10334B] px-4 py-2 text-sm font-bold text-[#F5B735] shadow-sm transition hover:bg-[#164463]"
+            >
+              <Plus className="h-4 w-4" />
+              <MessageCircle className="h-4 w-4" />
+              <span>Create WhatsApp Order</span>
+            </button>
             <button
               type="button"
               onClick={handleToggleLiveAlert}
@@ -521,6 +565,55 @@ export function OrdersDashboard({
               Confirmed revenue from delivered parcels
             </p>
           </div>
+        </div>
+
+        {/* Expanded Reporting Panels */}
+        <OrdersReportingPanels reporting={reporting} />
+
+        {/* Source Filter Tabs */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+            Source:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSourceFilter("all")}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+              sourceFilter === "all"
+                ? "border-[#10334B] bg-[#10334B] text-white"
+                : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
+            }`}
+          >
+            <span>All Sources</span>
+            <span className="rounded-full bg-black/10 px-1.5 py-0.5 text-[11px]">
+              {summary.totalOrders}
+            </span>
+          </button>
+          {ORDER_SOURCE_VALUES.map((src) => {
+            const active = sourceFilter === src;
+            const count = summary.sourceCounts[src] ?? 0;
+            return (
+              <button
+                key={src}
+                type="button"
+                onClick={() => setSourceFilter(src)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                  active
+                    ? "border-[#138B89] bg-[#138B89] text-white"
+                    : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
+                }`}
+              >
+                <span>{SOURCE_LABELS[src]}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[11px] ${
+                    active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Clickable Status Counters */}
@@ -643,13 +736,16 @@ export function OrdersDashboard({
                       className="transition hover:bg-[#F8FBFD]"
                     >
                       <td className="whitespace-nowrap px-4 py-3.5 align-top">
-                        <button
-                          type="button"
-                          onClick={() => void openOrderDetail(order.id)}
-                          className="font-extrabold text-[#10334B] hover:text-[#138B89] hover:underline"
-                        >
-                          {order.order_number}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openOrderDetail(order.id)}
+                            className="font-extrabold text-[#10334B] hover:text-[#138B89] hover:underline"
+                          >
+                            {order.order_number}
+                          </button>
+                          <OrderSourceBadge source={order.order_source} />
+                        </div>
                         <div className="mt-0.5 text-[11px] text-slate-500">
                           {formatDhakaDateTime(order.created_at)}
                         </div>
@@ -802,10 +898,16 @@ export function OrdersDashboard({
               ) : (
                 <div className="flex-1 space-y-5 overflow-y-auto p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-[#F3F8FA] p-3.5">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <OrderSourceBadge source={detailOrder.order.order_source} />
                       <OrderStatusBadge status={detailOrder.order.status} />
                       <MetaStatusBadge
-                        status={detailOrder.metaOutbox?.status ?? "pending"}
+                        status={
+                          detailOrder.metaOutbox?.status ??
+                          (detailOrder.order.status === "cancelled"
+                            ? "skipped"
+                            : "pending")
+                        }
                       />
                       {detailOrder.order.phone_order_count > 1 && (
                         <span className="rounded-full bg-[#FFF6DF] px-2.5 py-0.5 text-xs font-bold text-[#9A6700]">
@@ -988,6 +1090,59 @@ export function OrdersDashboard({
                     </div>
                   </div>
 
+                  {/* Attribution Details */}
+                  <div className="rounded-xl border border-slate-200 p-4">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                        Ad & Click Attribution
+                      </h3>
+                      {detailOrder.order.ctwa_clid ||
+                      detailOrder.order.fbclid ||
+                      detailOrder.order.fbc ||
+                      detailOrder.order.campaign_id ||
+                      detailOrder.order.adset_id ||
+                      detailOrder.order.ad_id ||
+                      detailOrder.order.utm_source ||
+                      detailOrder.order.utm_medium ? (
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+                          Attributed
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                          Unattributed
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5 text-xs text-slate-600">
+                      <div>
+                        <span className="font-semibold text-slate-800">ctwa_clid:</span>{" "}
+                        {detailOrder.order.ctwa_clid ?? "—"}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800">fbclid:</span>{" "}
+                        {detailOrder.order.fbclid ?? "—"}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800">campaign_id:</span>{" "}
+                        {detailOrder.order.campaign_id ?? "—"}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800">adset_id:</span>{" "}
+                        {detailOrder.order.adset_id ?? "—"}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800">ad_id:</span>{" "}
+                        {detailOrder.order.ad_id ?? "—"}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800">UTM:</span>{" "}
+                        {detailOrder.order.utm_source || detailOrder.order.utm_medium
+                          ? `${detailOrder.order.utm_source ?? "—"} / ${detailOrder.order.utm_medium ?? "—"}`
+                          : "—"}
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Status History Timeline */}
                   <div className="rounded-xl border border-slate-200 p-4">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -1056,6 +1211,19 @@ export function OrdersDashboard({
             </div>
           </div>
         )}
+
+        <WhatsappOrderModal
+          open={createModalOpen}
+          products={products}
+          onClose={() => setCreateModalOpen(false)}
+          onCreated={async (orderNumber) => {
+            showToast(
+              "ok",
+              `Order ${orderNumber} created and CAPI Purchase queued.`,
+            );
+            await fetchOrders();
+          }}
+        />
       </div>
 
       {/* Print-Only Courier Invoice Sheet */}
