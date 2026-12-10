@@ -4,8 +4,7 @@ import type {
   ActiveProductSummary,
   TranscriptMessageItem,
 } from "./ai-detector";
-
-const GEMINI_MODEL = "gemini-2.5-flash";
+import { callGeminiWithFallback } from "./gemini-client";
 
 export const OFFICIAL_BRAND_PRODUCT_NAME = "AYAT Premium Hearing Aid";
 export const OFFICIAL_SUPPORT_PHONE = "01402038494";
@@ -134,9 +133,13 @@ export function buildMasterSystemPrompt(params: {
     .join("\n");
 }
 
-export async function generateBanglaWhatsAppAutoReply(
+export type GenerateAutoReplyStatusResult =
+  | { ok: true; text: string; model: string }
+  | { ok: false; error: string };
+
+export async function generateBanglaWhatsAppAutoReplyWithStatus(
   params: GenerateAutoReplyParams,
-): Promise<string | null> {
+): Promise<GenerateAutoReplyStatusResult> {
   const {
     messages,
     customerNameHint,
@@ -146,8 +149,12 @@ export async function generateBanglaWhatsAppAutoReply(
     fetchFn,
   } = params;
 
-  if (!apiKey || messages.length === 0) {
-    return null;
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    return { ok: false, error: "GEMINI_API_KEY missing" };
+  }
+  if (messages.length === 0) {
+    return { ok: false, error: "No conversation messages to reply to" };
   }
 
   const transcript = messages
@@ -166,50 +173,29 @@ export async function generateBanglaWhatsAppAutoReply(
     transcript,
   });
 
-  const impl = fetchFn ?? fetch;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const result = await callGeminiWithFallback({
+    apiKey: trimmedKey,
+    prompt,
+    temperature: 0.3,
+    maxOutputTokens: 380,
+    timeoutMs: 10_000,
+    fetchFn,
+  });
 
-  try {
-    const response = await impl(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: prompt }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 380,
-        },
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    const data = (await response.json()) as {
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{ text?: string }>;
-        };
-      }>;
-    };
-
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!rawText) {
-      return null;
-    }
-
-    return sanitizeAiBrandOutput(rawText).slice(0, 1500);
-  } catch (error) {
-    console.error("[whatsapp-ai-reply] Failed to generate reply:", error);
-    return null;
+  if (!result.ok) {
+    return { ok: false, error: result.error };
   }
+
+  return {
+    ok: true,
+    text: sanitizeAiBrandOutput(result.text).slice(0, 1500),
+    model: result.model,
+  };
+}
+
+export async function generateBanglaWhatsAppAutoReply(
+  params: GenerateAutoReplyParams,
+): Promise<string | null> {
+  const res = await generateBanglaWhatsAppAutoReplyWithStatus(params);
+  return res.ok ? res.text : null;
 }

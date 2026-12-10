@@ -28,6 +28,7 @@ import {
   sanitizeAiBrandOutput,
 } from "../lib/whatsapp/ai-reply";
 import { sendWhatsAppTextMessage } from "../lib/whatsapp/client";
+import { callGeminiWithFallback } from "../lib/whatsapp/gemini-client";
 import {
   processWhatsAppWebhookPost,
   type WhatsAppStore,
@@ -1002,4 +1003,98 @@ test("Master brand protection filter removes legacy model numbers/warranty and g
   assert.equal(disabledResult.messagesInserted, 1);
   assert.equal(disabledResult.aiRepliesSent.length, 0);
   assert.ok(messagesList.some((m) => m.wa_message_id === "wamid.in.off.test"));
+});
+
+test("Gemini client trims key, sends x-goog-api-key header, falls back to gemini-2.0-flash, and captures diagnostics", async () => {
+  const attemptedUrls: string[] = [];
+  const attemptedHeaders: string[] = [];
+
+  const fallbackResult = await callGeminiWithFallback({
+    apiKey: "  test_gemini_secret_key  \n",
+    prompt: "দাম কত?",
+    temperature: 0.2,
+    fetchFn: (async (url, init) => {
+      attemptedUrls.push(String(url));
+      const headers = init?.headers as Record<string, string> | undefined;
+      attemptedHeaders.push(headers?.["x-goog-api-key"] ?? "");
+      if (attemptedUrls.length === 1) {
+        return new Response(
+          JSON.stringify({ error: { message: "Model not found" } }),
+          { status: 404 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: "দাম ২,৪৯০ টাকা।" }],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+
+  assert.equal(fallbackResult.ok, true);
+  if (fallbackResult.ok) {
+    assert.equal(fallbackResult.model, "gemini-2.0-flash");
+    assert.equal(fallbackResult.text, "দাম ২,৪৯০ টাকা।");
+  }
+  assert.equal(attemptedUrls.length, 2);
+  assert.ok(attemptedUrls[0]?.includes("gemini-2.5-flash"));
+  assert.ok(attemptedUrls[1]?.includes("gemini-2.0-flash"));
+  assert.ok(!attemptedUrls[0]?.includes("test_gemini_secret_key"));
+  assert.equal(attemptedHeaders[0], "test_gemini_secret_key");
+  assert.equal(attemptedHeaders[1], "test_gemini_secret_key");
+
+  // Verify webhook captures Graph API failure in aiDiagnostic cleanly
+  const { store } = createInMemoryWhatsAppStore([SAMPLE_PRODUCT]);
+  const { ordersStore } = createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
+  const recordedDiagnostics: string[] = [];
+
+  const failDiagResult = await processWhatsAppWebhookPost(
+    {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: "wamid.in.diag.1",
+                    from: "8801811223344",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: "text",
+                    text: { body: "হ্যালো" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      store,
+      ordersStore,
+      geminiApiKey: "fake_gemini_key",
+      aiAutoReplyEnabled: true,
+      whatsappConfig: { phoneNumberId: "", accessToken: "" },
+      detectOrder: async () => null,
+      generateReply: async () => "আসসালামু আলাইকুম!",
+      recordDiagnostic: async (status) => {
+        recordedDiagnostics.push(status);
+      },
+    },
+  );
+
+  assert.equal(failDiagResult.aiRepliesSent.length, 0);
+  assert.ok(
+    failDiagResult.aiDiagnostic?.includes("WHATSAPP_PHONE_NUMBER_ID"),
+  );
+  assert.equal(recordedDiagnostics[0], failDiagResult.aiDiagnostic);
 });

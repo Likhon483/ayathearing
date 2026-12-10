@@ -28,11 +28,14 @@ import {
 } from "./ai-detector";
 import {
   buildAutoOrderConfirmationMessage,
-  generateBanglaWhatsAppAutoReply,
+  generateBanglaWhatsAppAutoReplyWithStatus,
 } from "./ai-reply";
 import { sendWhatsAppTextMessage, type SendWhatsAppResult } from "./client";
 import { withWhatsAppSchemaHealing } from "./schema-guard";
-import { getAiAutoReplySettings } from "./settings";
+import {
+  isAiAutoReplyEnabled,
+  recordAiDiagnosticStatus,
+} from "./settings";
 import { extractInboundWhatsAppEvents } from "./webhook";
 
 const HUMAN_TAKEOVER_WINDOW_MS = 30 * 60 * 1000;
@@ -327,6 +330,7 @@ export interface WebhookProcessResult {
   autoOrdersCreated: CreateOrderResult[];
   dispatchedOutboxIds: number[];
   aiRepliesSent: string[];
+  aiDiagnostic: string | null;
 }
 
 export interface ProcessWebhookDeps {
@@ -357,6 +361,7 @@ export interface ProcessWebhookDeps {
   }) => Promise<SendWhatsAppResult>;
   dispatchOutbox?: (outboxId: number) => Promise<boolean>;
   notifyTelegram?: (order: CreateOrderResult) => Promise<void>;
+  recordDiagnostic?: (status: string) => Promise<void>;
   deferBackground?: (task: () => Promise<void>) => void;
 }
 
@@ -365,14 +370,12 @@ export async function processWhatsAppWebhookPost(
   deps: ProcessWebhookDeps = {},
 ): Promise<WebhookProcessResult> {
   const store = deps.store ?? drizzleWhatsAppStore;
-  const geminiKey = deps.geminiApiKey ?? getGeminiApiKey();
+  const geminiKey = (deps.geminiApiKey ?? getGeminiApiKey()).trim();
   const waCreds = deps.whatsappConfig ?? getWhatsAppConfig();
   const detector =
     deps.detectOrder ??
     ((params) => detectConfirmedWhatsAppOrder(params));
-  const generateReplyFn =
-    deps.generateReply ??
-    ((params) => generateBanglaWhatsAppAutoReply(params));
+  const customGenerateReply = deps.generateReply;
   const sendReplyFn =
     deps.sendWhatsAppReply ??
     ((params) => sendWhatsAppTextMessage(params));
@@ -390,10 +393,12 @@ export async function processWhatsAppWebhookPost(
         phone: order.phone,
         fullAddress: order.fullAddress,
       }));
+  const recordDiagnosticFn =
+    deps.recordDiagnostic ??
+    (deps.store ? async () => undefined : recordAiDiagnosticStatus);
 
   const aiAutoReplyEnabled =
-    deps.aiAutoReplyEnabled ??
-    (geminiKey ? (await getAiAutoReplySettings()).enabled : false);
+    deps.aiAutoReplyEnabled ?? (await isAiAutoReplyEnabled());
 
   const events = extractInboundWhatsAppEvents(payload);
   let messagesInserted = 0;
@@ -401,6 +406,12 @@ export async function processWhatsAppWebhookPost(
   const autoOrdersCreated: CreateOrderResult[] = [];
   const dispatchedOutboxIds: number[] = [];
   const aiRepliesSent: string[] = [];
+  let aiDiagnostic: string | null = null;
+
+  const setDiagnostic = async (status: string) => {
+    aiDiagnostic = status;
+    await recordDiagnosticFn(status).catch(() => undefined);
+  };
 
   for (const event of events) {
     const conversation = await store.upsertConversationFromInbound({
@@ -429,6 +440,7 @@ export async function processWhatsAppWebhookPost(
     messagesInserted += 1;
 
     if (!geminiKey) {
+      await setDiagnostic("GEMINI_API_KEY missing");
       continue;
     }
 
@@ -442,6 +454,13 @@ export async function processWhatsAppWebhookPost(
 
     const shouldDetectOrder = conversation.auto_order_id === null;
     if (!shouldDetectOrder && !canAutoReply) {
+      if (!aiAutoReplyEnabled) {
+        await setDiagnostic("AI Auto-Reply is OFF");
+      } else if (conversation.status === "closed") {
+        await setDiagnostic("Skipped: Chat closed");
+      } else if (hasRecentHuman) {
+        await setDiagnostic("Skipped: Human takeover active (30m pause)");
+      }
       continue;
     }
 
@@ -524,6 +543,13 @@ export async function processWhatsAppWebhookPost(
     }
 
     if (!canAutoReply) {
+      if (!aiAutoReplyEnabled) {
+        await setDiagnostic("AI Auto-Reply is OFF");
+      } else if (conversation.status === "closed") {
+        await setDiagnostic("Skipped: Chat closed");
+      } else if (hasRecentHuman) {
+        await setDiagnostic("Skipped: Human takeover active (30m pause)");
+      }
       continue;
     }
 
@@ -535,13 +561,37 @@ export async function processWhatsAppWebhookPost(
         conversation.auto_order_id && store.getOrderNumberById
           ? await store.getOrderNumberById(conversation.auto_order_id)
           : null;
-      replyTextToSend = await generateReplyFn({
-        messages: recentMessages,
-        customerNameHint: conversation.customer_name,
-        availableProducts: activeProducts,
-        existingOrderNumber,
-        apiKey: geminiKey,
-      });
+
+      if (customGenerateReply) {
+        const text = await customGenerateReply({
+          messages: recentMessages,
+          customerNameHint: conversation.customer_name,
+          availableProducts: activeProducts,
+          existingOrderNumber,
+          apiKey: geminiKey,
+        });
+        if (!text || !text.trim()) {
+          await setDiagnostic("Gemini returned empty text");
+          continue;
+        }
+        replyTextToSend = text;
+      } else {
+        const genRes = await generateBanglaWhatsAppAutoReplyWithStatus({
+          messages: recentMessages,
+          customerNameHint: conversation.customer_name,
+          availableProducts: activeProducts,
+          existingOrderNumber,
+          apiKey: geminiKey,
+        });
+        if (!genRes.ok) {
+          await setDiagnostic(genRes.error);
+          console.warn(
+            `[whatsapp-ai-reply] Generation failed for ${conversation.wa_phone}: ${genRes.error}`,
+          );
+          continue;
+        }
+        replyTextToSend = genRes.text;
+      }
     }
 
     if (replyTextToSend && replyTextToSend.trim().length > 0) {
@@ -563,12 +613,21 @@ export async function processWhatsAppWebhookPost(
             createdAt: new Date(),
           });
           aiRepliesSent.push(replyTextToSend);
+          await setDiagnostic(
+            newlyCreatedOrder
+              ? `Last reply OK (${newlyCreatedOrder.orderNumber})`
+              : "Last reply OK",
+          );
         } else {
+          await setDiagnostic(sendRes.error);
           console.warn(
             `[whatsapp-ai-reply] WhatsApp send skipped/failed for ${conversation.wa_phone}: ${sendRes.error}`,
           );
         }
       } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Failed sending AI reply";
+        await setDiagnostic(`WhatsApp send error: ${msg}`);
         console.error("[whatsapp-ai-reply] Failed sending AI reply:", err);
       }
     }
@@ -581,6 +640,7 @@ export async function processWhatsAppWebhookPost(
     autoOrdersCreated,
     dispatchedOutboxIds,
     aiRepliesSent,
+    aiDiagnostic,
   };
 }
 

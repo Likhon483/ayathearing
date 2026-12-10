@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { normalizeBdPhone } from "@/lib/validation";
-
-const GEMINI_MODEL = "gemini-2.5-flash";
+import { callGeminiWithFallback } from "./gemini-client";
 
 export interface TranscriptMessageItem {
   direction: "inbound" | "outbound";
@@ -103,48 +102,21 @@ export async function detectConfirmedWhatsAppOrder(
     .filter(Boolean)
     .join("\n");
 
-  const impl = fetchFn ?? fetch;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
   try {
-    const response = await impl(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: systemPrompt }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: "application/json",
-        },
-      }),
-      signal: AbortSignal.timeout(12_000),
+    const result = await callGeminiWithFallback({
+      apiKey,
+      prompt: systemPrompt,
+      temperature: 0,
+      responseMimeType: "application/json",
+      timeoutMs: 12_000,
+      fetchFn,
     });
 
-    if (!response.ok) {
+    if (!result.ok) {
       return null;
     }
 
-    const data = (await response.json()) as {
-      candidates?: Array<{
-        content?: {
-          parts?: Array<{ text?: string }>;
-        };
-      }>;
-    };
-
-    const rawJsonText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawJsonText) {
-      return null;
-    }
-
-    const cleanedText = rawJsonText
+    const cleanedText = result.text
       .replace(/^```json\s*/i, "")
       .replace(/```$/i, "")
       .trim();

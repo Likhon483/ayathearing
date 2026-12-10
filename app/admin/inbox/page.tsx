@@ -4,13 +4,16 @@ import { WhatsappInbox } from "@/components/admin/whatsapp-inbox";
 import { db } from "@/db";
 import { products } from "@/db/schema";
 import { requireAdminPage } from "@/lib/auth";
-import { getGeminiApiKey, getStoreUrl } from "@/lib/env";
+import { getGeminiApiKey, getStoreUrl, getWhatsAppConfig } from "@/lib/env";
 import { ensureWhatsAppSchemaReady } from "@/lib/whatsapp/schema-guard";
 import {
   listInboxConversations,
   type InboxConversationSummary,
 } from "@/lib/whatsapp/service";
-import { getAiAutoReplySettings } from "@/lib/whatsapp/settings";
+import {
+  getAiAutoReplySettings,
+  type AiAutoReplySettings,
+} from "@/lib/whatsapp/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -22,9 +25,14 @@ export default async function AdminInboxPage() {
     console.error("[/admin/inbox] Self-healing schema check failed:", error);
   });
 
-  const fallbackAiSettings = {
+  const wa = getWhatsAppConfig();
+  const fallbackAiSettings: AiAutoReplySettings = {
     enabled: getGeminiApiKey().length > 0,
     geminiConfigured: getGeminiApiKey().length > 0,
+    whatsappSendConfigured:
+      wa.phoneNumberId.trim().length > 0 && wa.accessToken.trim().length > 0,
+    lastDiagnostic: null,
+    lastDiagnosticAt: null,
   };
 
   const [initialConversations, activeProducts, initialAiAutoReply] =

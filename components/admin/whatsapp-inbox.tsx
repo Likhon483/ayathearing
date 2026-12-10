@@ -28,11 +28,12 @@ import type {
   InboxConversationSummary,
   InboxMessageItem,
 } from "@/lib/whatsapp/service";
+import type { AiAutoReplySettings } from "@/lib/whatsapp/settings";
 
 interface WhatsappInboxProps {
   initialConversations: InboxConversationSummary[];
   products: AdminProductOption[];
-  initialAiAutoReply: { enabled: boolean; geminiConfigured: boolean };
+  initialAiAutoReply: AiAutoReplySettings;
   initialWarning?: string | null;
 }
 
@@ -83,6 +84,12 @@ export function WhatsappInbox({
   );
   const [geminiConfigured, setGeminiConfigured] = useState(
     initialAiAutoReply.geminiConfigured,
+  );
+  const [whatsappSendConfigured, setWhatsappSendConfigured] = useState(
+    initialAiAutoReply.whatsappSendConfigured,
+  );
+  const [lastDiagnostic, setLastDiagnostic] = useState<string | null>(
+    initialAiAutoReply.lastDiagnostic,
   );
   const [togglingAi, setTogglingAi] = useState(false);
 
@@ -228,6 +235,28 @@ export function WhatsappInbox({
     }
   }
 
+  const fetchAiSettings = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/whatsapp/settings");
+      if (!res.ok) return;
+      const data = (await res.json()) as Partial<AiAutoReplySettings>;
+      if (typeof data.enabled === "boolean") {
+        setAiAutoReplyEnabled(data.enabled);
+      }
+      if (typeof data.geminiConfigured === "boolean") {
+        setGeminiConfigured(data.geminiConfigured);
+      }
+      if (typeof data.whatsappSendConfigured === "boolean") {
+        setWhatsappSendConfigured(data.whatsappSendConfigured);
+      }
+      if (data.lastDiagnostic !== undefined) {
+        setLastDiagnostic(data.lastDiagnostic ?? null);
+      }
+    } catch {
+      // ignore transient poll error
+    }
+  }, []);
+
   async function handleToggleAiAutoReply() {
     setTogglingAi(true);
     setFeedbackError(null);
@@ -242,6 +271,8 @@ export function WhatsappInbox({
         ok?: boolean;
         enabled?: boolean;
         geminiConfigured?: boolean;
+        whatsappSendConfigured?: boolean;
+        lastDiagnostic?: string | null;
         error?: string;
       };
       if (!res.ok || !data.ok) {
@@ -251,6 +282,12 @@ export function WhatsappInbox({
       setAiAutoReplyEnabled(Boolean(data.enabled));
       if (typeof data.geminiConfigured === "boolean") {
         setGeminiConfigured(data.geminiConfigured);
+      }
+      if (typeof data.whatsappSendConfigured === "boolean") {
+        setWhatsappSendConfigured(data.whatsappSendConfigured);
+      }
+      if (data.lastDiagnostic !== undefined) {
+        setLastDiagnostic(data.lastDiagnostic ?? null);
       }
     } catch {
       setFeedbackError("Network error updating AI Auto-Reply setting.");
@@ -342,9 +379,32 @@ export function WhatsappInbox({
             <span>AI Auto-Reply: {aiAutoReplyEnabled ? "ON" : "OFF"}</span>
           </button>
 
-          {!geminiConfigured && (
+          <span
+            className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ring-1 ${
+              geminiConfigured
+                ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                : "bg-amber-50 text-amber-800 ring-amber-200"
+            }`}
+          >
+            GEMINI_API_KEY: {geminiConfigured ? "Loaded" : "Missing"}
+          </span>
+
+          {!whatsappSendConfigured && (
             <span className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-              GEMINI_API_KEY not set
+              WhatsApp Send Token Missing
+            </span>
+          )}
+
+          {lastDiagnostic && (
+            <span
+              title={lastDiagnostic}
+              className={`max-w-[260px] truncate rounded-lg px-2.5 py-1.5 text-[11px] font-medium ring-1 ${
+                lastDiagnostic.startsWith("Last reply OK")
+                  ? "bg-sky-50 text-sky-800 ring-sky-200"
+                  : "bg-rose-50 text-rose-700 ring-rose-200"
+              }`}
+            >
+              {lastDiagnostic}
             </span>
           )}
 
@@ -352,6 +412,7 @@ export function WhatsappInbox({
             type="button"
             onClick={() => {
               void fetchConversations();
+              void fetchAiSettings();
               if (selectedId !== null) {
                 void fetchConversationDetail(selectedId);
               }

@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { appSettings } from "@/db/schema";
-import { getGeminiApiKey } from "@/lib/env";
+import { getGeminiApiKey, getWhatsAppConfig } from "@/lib/env";
 import {
   ensureWhatsAppSchemaReady,
   isMissingSchemaError,
@@ -9,14 +9,67 @@ import {
 } from "./schema-guard";
 
 export const WHATSAPP_AI_AUTO_REPLY_SETTING_KEY = "whatsapp_ai_auto_reply";
+export const WHATSAPP_AI_DIAGNOSTIC_SETTING_KEY = "whatsapp_ai_last_status";
 
 export interface AiAutoReplySettings {
   enabled: boolean;
   geminiConfigured: boolean;
+  whatsappSendConfigured: boolean;
+  lastDiagnostic: string | null;
+  lastDiagnosticAt: string | null;
 }
 
-export async function getAiAutoReplySettings(): Promise<AiAutoReplySettings> {
-  const geminiConfigured = getGeminiApiKey().length > 0;
+const globalForWaDiag = globalThis as unknown as {
+  ayatWaAiLastStatus?: { status: string; updatedAt: string };
+};
+
+function getRuntimeStatusSummary() {
+  const geminiConfigured = getGeminiApiKey().trim().length > 0;
+  const wa = getWhatsAppConfig();
+  const whatsappSendConfigured =
+    wa.phoneNumberId.trim().length > 0 && wa.accessToken.trim().length > 0;
+  return { geminiConfigured, whatsappSendConfigured };
+}
+
+export async function recordAiDiagnosticStatus(status: string): Promise<void> {
+  const cleanStatus = status.trim().slice(0, 240);
+  const nowIso = new Date().toISOString();
+  globalForWaDiag.ayatWaAiLastStatus = {
+    status: cleanStatus,
+    updatedAt: nowIso,
+  };
+
+  const payload = JSON.stringify({ status: cleanStatus, at: nowIso });
+  const upsertDiag = async () => {
+    await db
+      .insert(appSettings)
+      .values({
+        setting_key: WHATSAPP_AI_DIAGNOSTIC_SETTING_KEY,
+        setting_value: payload,
+      })
+      .onDuplicateKeyUpdate({
+        set: {
+          setting_value: payload,
+        },
+      });
+  };
+
+  try {
+    await upsertDiag();
+  } catch (error) {
+    if (isMissingSchemaError(error)) {
+      try {
+        await ensureWhatsAppSchemaReady();
+        await upsertDiag();
+      } catch {
+        // Ignore if DB user lacks DDL permission; memory cache still holds latest diagnostic.
+      }
+    }
+  }
+}
+
+export async function isAiAutoReplyEnabled(): Promise<boolean> {
+  const { geminiConfigured } = getRuntimeStatusSummary();
 
   try {
     const rows = await withWhatsAppSchemaHealing(() =>
@@ -29,27 +82,80 @@ export async function getAiAutoReplySettings(): Promise<AiAutoReplySettings> {
 
     const row = rows[0];
     if (!row) {
-      return {
-        enabled: geminiConfigured,
-        geminiConfigured,
-      };
+      return geminiConfigured;
+    }
+    return row.value === "true";
+  } catch (error) {
+    console.error("[whatsapp-settings] Error loading AI auto-reply flag:", error);
+    return geminiConfigured;
+  }
+}
+
+export async function getAiAutoReplySettings(): Promise<AiAutoReplySettings> {
+  const { geminiConfigured, whatsappSendConfigured } = getRuntimeStatusSummary();
+  const memDiag = globalForWaDiag.ayatWaAiLastStatus;
+
+  try {
+    const rows = await withWhatsAppSchemaHealing(() =>
+      db
+        .select({
+          key: appSettings.setting_key,
+          value: appSettings.setting_value,
+          updatedAt: appSettings.updated_at,
+        })
+        .from(appSettings)
+        .where(
+          inArray(appSettings.setting_key, [
+            WHATSAPP_AI_AUTO_REPLY_SETTING_KEY,
+            WHATSAPP_AI_DIAGNOSTIC_SETTING_KEY,
+          ]),
+        ),
+    );
+
+    const enabledRow = rows.find(
+      (r) => r.key === WHATSAPP_AI_AUTO_REPLY_SETTING_KEY,
+    );
+    const diagRow = rows.find(
+      (r) => r.key === WHATSAPP_AI_DIAGNOSTIC_SETTING_KEY,
+    );
+
+    let lastDiagnostic = memDiag?.status ?? null;
+    let lastDiagnosticAt = memDiag?.updatedAt ?? null;
+
+    if (diagRow?.value) {
+      try {
+        const parsed = JSON.parse(diagRow.value) as {
+          status?: string;
+          at?: string;
+        };
+        if (parsed.status) {
+          lastDiagnostic = parsed.status;
+          lastDiagnosticAt =
+            parsed.at ?? diagRow.updatedAt.toISOString();
+        }
+      } catch {
+        lastDiagnostic = diagRow.value;
+        lastDiagnosticAt = diagRow.updatedAt.toISOString();
+      }
     }
 
     return {
-      enabled: row.value === "true",
+      enabled: enabledRow ? enabledRow.value === "true" : geminiConfigured,
       geminiConfigured,
+      whatsappSendConfigured,
+      lastDiagnostic,
+      lastDiagnosticAt,
     };
   } catch (error) {
-    if (isMissingSchemaError(error)) {
-      return {
-        enabled: geminiConfigured,
-        geminiConfigured,
-      };
+    if (!isMissingSchemaError(error)) {
+      console.error("[whatsapp-settings] Error loading AI auto-reply setting:", error);
     }
-    console.error("[whatsapp-settings] Error loading AI auto-reply setting:", error);
     return {
       enabled: geminiConfigured,
       geminiConfigured,
+      whatsappSendConfigured,
+      lastDiagnostic: memDiag?.status ?? null,
+      lastDiagnosticAt: memDiag?.updatedAt ?? null,
     };
   }
 }
@@ -57,7 +163,6 @@ export async function getAiAutoReplySettings(): Promise<AiAutoReplySettings> {
 export async function setAiAutoReplyEnabled(
   enabled: boolean,
 ): Promise<AiAutoReplySettings> {
-  const geminiConfigured = getGeminiApiKey().length > 0;
   const serialized = enabled ? "true" : "false";
 
   const upsertSetting = async () => {
@@ -85,8 +190,5 @@ export async function setAiAutoReplyEnabled(
     await upsertSetting();
   }
 
-  return {
-    enabled,
-    geminiConfigured,
-  };
+  return getAiAutoReplySettings();
 }

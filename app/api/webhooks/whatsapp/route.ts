@@ -52,6 +52,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
+    // Strictly await Gemini reply & WhatsApp Graph API outbound dispatch before returning HTTP 200.
     const result = await processWhatsAppWebhookPost(payload, {
       deferBackground: (task) => {
         try {
@@ -64,11 +65,14 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json(
       {
+        status: "ok",
         received: true,
         eventsProcessed: result.eventsProcessed,
         messagesInserted: result.messagesInserted,
         duplicatesSkipped: result.duplicatesSkipped,
         autoOrdersCreated: result.autoOrdersCreated.map((o) => o.orderNumber),
+        aiRepliesSent: result.aiRepliesSent.length,
+        aiDiagnostic: result.aiDiagnostic,
       },
       { status: 200 },
     );
