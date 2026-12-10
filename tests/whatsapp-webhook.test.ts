@@ -21,6 +21,8 @@ import {
 } from "../lib/meta/capi";
 import type { OrdersStore } from "../lib/orders";
 import { detectConfirmedWhatsAppOrder } from "../lib/whatsapp/ai-detector";
+import { generateBanglaWhatsAppAutoReply } from "../lib/whatsapp/ai-reply";
+import { sendWhatsAppTextMessage } from "../lib/whatsapp/client";
 import {
   processWhatsAppWebhookPost,
   type WhatsAppStore,
@@ -65,9 +67,6 @@ function createInMemoryWhatsAppStore(productsList: ProductRow[]) {
       existing.ad_id = input.adId || existing.ad_id;
       existing.headline = input.headline || existing.headline;
       existing.last_message_at = input.lastMessageAt;
-      if (existing.status === "closed") {
-        existing.status = "open";
-      }
       return { ...existing };
     },
 
@@ -81,6 +80,9 @@ function createInMemoryWhatsAppStore(productsList: ProductRow[]) {
         conversation_id: input.conversationId,
         wa_message_id: input.waMessageId,
         direction: input.direction,
+        sender_type:
+          input.senderType ??
+          (input.direction === "inbound" ? "customer" : "human"),
         body: input.body,
         created_at: input.createdAt,
       };
@@ -106,9 +108,24 @@ function createInMemoryWhatsAppStore(productsList: ProductRow[]) {
         .map((p) => ({
           slug: p.slug,
           name: p.name,
+          subtitle: p.subtitle,
           offer_price: p.offer_price,
+          regular_price: p.regular_price,
+          delivery_charge: p.delivery_charge,
+          warranty_text: p.warranty_text,
+          delivery_time_text: p.delivery_time_text,
           max_qty: p.max_qty,
         }));
+    },
+
+    async hasRecentHumanReply(conversationId, since) {
+      return messagesList.some(
+        (m) =>
+          m.conversation_id === conversationId &&
+          m.direction === "outbound" &&
+          m.sender_type !== "ai" &&
+          m.created_at.getTime() >= since.getTime(),
+      );
     },
 
     async claimAutoOrderForConversation(conversationId, orderId, customerName) {
@@ -420,6 +437,7 @@ test("Webhook captures ctwa_clid referral, enforces wa_message_id idempotency, a
     store,
     ordersStore,
     geminiApiKey: "fake_gemini_key",
+    aiAutoReplyEnabled: false,
     detectOrder: (params) =>
       detectConfirmedWhatsAppOrder({
         ...params,
@@ -496,6 +514,7 @@ test("Webhook captures ctwa_clid referral, enforces wa_message_id idempotency, a
     store,
     ordersStore,
     geminiApiKey: "fake_gemini_key",
+    aiAutoReplyEnabled: false,
     detectOrder: (params) =>
       detectConfirmedWhatsAppOrder({
         ...params,
@@ -511,4 +530,315 @@ test("Webhook captures ctwa_clid referral, enforces wa_message_id idempotency, a
   assert.equal(messagesList.length, 1);
   assert.equal(ordersById.size, 1);
   assert.equal(aiCalls, 1);
+});
+
+test("Gemini AI Auto-Reply answers customer question in Bangla via Graph API and stores outbound AI message", async () => {
+  const { store, messagesList } = createInMemoryWhatsAppStore([SAMPLE_PRODUCT]);
+  const { ordersStore } = createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
+
+  const graphCalls: Array<{ url: string; body: string; auth: string }> = [];
+  const geminiPrompts: string[] = [];
+
+  const mockGeminiReplyFetch = (async (_url, init) => {
+    geminiPrompts.push(String(init?.body ?? ""));
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: "আসসালামু আলাইকুম! আমাদের J-886 রিচার্জেবল হিয়ারিং ডিভাইসটির অফার মূল্য ২,৪৯০ টাকা এবং সারা বাংলাদেশে ডেলিভারি সম্পূর্ণ ফ্রি। অর্ডার কনফার্ম করতে আপনার নাম, মোবাইল নম্বর এবং পূর্ণ ঠিকানা দিন।",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  const mockGraphFetch = (async (url, init) => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    graphCalls.push({
+      url: String(url),
+      body: String(init?.body ?? ""),
+      auth: headers?.Authorization ?? "",
+    });
+    return new Response(
+      JSON.stringify({
+        messaging_product: "whatsapp",
+        messages: [{ id: "wamid.out.ai.101" }],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  const inquiryPayload = {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [
+                { wa_id: "8801812345678", profile: { name: "Kamrul Hasan" } },
+              ],
+              messages: [
+                {
+                  id: "wamid.in.query.1",
+                  from: "8801812345678",
+                  timestamp: "1796890000",
+                  type: "text",
+                  text: { body: "J-886 এর দাম কত এবং ডেলিভারি চার্জ কেমন?" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const result = await processWhatsAppWebhookPost(inquiryPayload, {
+    store,
+    ordersStore,
+    geminiApiKey: "fake_gemini_key",
+    aiAutoReplyEnabled: true,
+    whatsappConfig: {
+      phoneNumberId: "9988776655",
+      accessToken: "wa_cloud_token_123",
+    },
+    detectOrder: async () => null,
+    generateReply: (params) =>
+      generateBanglaWhatsAppAutoReply({
+        ...params,
+        fetchFn: mockGeminiReplyFetch,
+      }),
+    sendWhatsAppReply: (params) =>
+      sendWhatsAppTextMessage({
+        ...params,
+        fetchFn: mockGraphFetch,
+      }),
+  });
+
+  assert.equal(result.messagesInserted, 1);
+  assert.equal(result.autoOrdersCreated.length, 0);
+  assert.equal(result.aiRepliesSent.length, 1);
+  assert.equal(geminiPrompts.length, 1);
+  assert.ok(geminiPrompts[0]?.includes("J-886"));
+  assert.ok(geminiPrompts[0]?.includes("2490"));
+
+  assert.equal(graphCalls.length, 1);
+  assert.ok(graphCalls[0]?.url.includes("/9988776655/messages"));
+  assert.equal(graphCalls[0]?.auth, "Bearer wa_cloud_token_123");
+  const graphBody = JSON.parse(graphCalls[0]!.body) as {
+    to: string;
+    text: { body: string };
+  };
+  assert.equal(graphBody.to, "8801812345678");
+  assert.ok(graphBody.text.body.includes("২,৪৯০"));
+
+  assert.equal(messagesList.length, 2);
+  assert.equal(messagesList[1]?.direction, "outbound");
+  assert.equal(messagesList[1]?.sender_type, "ai");
+  assert.equal(messagesList[1]?.wa_message_id, "wamid.out.ai.101");
+});
+
+test("Confirmed AI auto-order dispatches WhatsApp confirmation message with Order ID and BDT total", async () => {
+  const { store, messagesList } = createInMemoryWhatsAppStore([SAMPLE_PRODUCT]);
+  const { ordersStore, outboxRepo } =
+    createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
+
+  const sentBodies: string[] = [];
+
+  const confirmPayload = {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [
+                { wa_id: "8801911223344", profile: { name: "Nadia Rahman" } },
+              ],
+              messages: [
+                {
+                  id: "wamid.in.confirm.1",
+                  from: "8801911223344",
+                  timestamp: "1796891000",
+                  type: "text",
+                  text: {
+                    body: "অর্ডার কনফার্ম করুন। নাম নাদিয়া রহমান, ফোন 01911223344, ঠিকানা ধানমন্ডি ১৫, ঢাকা।",
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const result = await processWhatsAppWebhookPost(confirmPayload, {
+    store,
+    ordersStore,
+    geminiApiKey: "fake_gemini_key",
+    aiAutoReplyEnabled: true,
+    whatsappConfig: {
+      phoneNumberId: "9988776655",
+      accessToken: "wa_cloud_token_123",
+    },
+    detectOrder: async () => ({
+      customerName: "নাদিয়া রহমান",
+      phone: "01911223344",
+      fullAddress: "ধানমন্ডি ১৫, ঢাকা",
+      productSlug: "j-886",
+      quantity: 1,
+      note: null,
+    }),
+    sendWhatsAppReply: async (params) => {
+      sentBodies.push(params.body);
+      return { ok: true, waMessageId: "wamid.out.confirm.1" };
+    },
+    dispatchOutbox: (outboxId) =>
+      dispatchMetaOutboxById(outboxId, {
+        deps: {
+          repo: outboxRepo,
+          metaConfig: () => ({
+            pixelId: "995821043491615",
+            accessToken: "mock_token",
+            testEventCode: "",
+          }),
+          fetchFn: (async () =>
+            new Response(JSON.stringify({ events_received: 1 }), {
+              status: 200,
+            })) as typeof fetch,
+        },
+      }),
+    notifyTelegram: async () => undefined,
+  });
+
+  assert.equal(result.autoOrdersCreated.length, 1);
+  assert.equal(result.aiRepliesSent.length, 1);
+  assert.equal(sentBodies.length, 1);
+  const createdOrder = result.autoOrdersCreated[0]!;
+  assert.ok(sentBodies[0]!.includes(createdOrder.orderNumber));
+  assert.ok(sentBodies[0]!.includes("২,৪৯০"));
+  assert.equal(messagesList[1]?.sender_type, "ai");
+});
+
+test("Smart Human Takeover pauses AI auto-reply when human replied within 30m or chat is closed", async () => {
+  const { store, conversations, messagesList } = createInMemoryWhatsAppStore([
+    SAMPLE_PRODUCT,
+  ]);
+  const { ordersStore } = createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
+
+  let replyCalls = 0;
+  const mockDeps = {
+    store,
+    ordersStore,
+    geminiApiKey: "fake_gemini_key",
+    aiAutoReplyEnabled: true,
+    whatsappConfig: {
+      phoneNumberId: "9988776655",
+      accessToken: "wa_cloud_token_123",
+    },
+    detectOrder: async () => null,
+    generateReply: async () => {
+      replyCalls += 1;
+      return "হ্যালো!";
+    },
+    sendWhatsAppReply: async () => ({
+      ok: true as const,
+      waMessageId: `wamid.out.${replyCalls}`,
+    }),
+  };
+
+  // Seed conversation with a recent human outbound message
+  const conv = await store.upsertConversationFromInbound({
+    waPhone: "8801611223344",
+    customerName: "Tariq",
+    ctwaClid: null,
+    adId: null,
+    headline: null,
+    lastMessageAt: new Date(),
+  });
+  await store.insertMessageIdempotent({
+    conversationId: conv.id,
+    waMessageId: "wamid.human.1",
+    direction: "outbound",
+    senderType: "human",
+    body: "আমি এডমিন বলছি, বলুন কিভাবে সাহায্য করতে পারি?",
+    createdAt: new Date(),
+  });
+
+  const payload1 = {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: "wamid.in.takeover.1",
+                  from: "8801611223344",
+                  timestamp: String(Math.floor(Date.now() / 1000)),
+                  type: "text",
+                  text: { body: "হ্যালো ভাই" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const res1 = await processWhatsAppWebhookPost(payload1, mockDeps);
+  assert.equal(res1.messagesInserted, 1);
+  assert.equal(res1.aiRepliesSent.length, 0);
+  assert.equal(replyCalls, 0);
+
+  // Closed conversation also skips AI auto-reply even with no human reply
+  const closedConv = await store.upsertConversationFromInbound({
+    waPhone: "8801511223344",
+    customerName: "Sadia",
+    ctwaClid: null,
+    adId: null,
+    headline: null,
+    lastMessageAt: new Date(),
+  });
+  conversations.get(closedConv.wa_phone)!.status = "closed";
+
+  const payload2 = {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: "wamid.in.closed.1",
+                  from: "8801511223344",
+                  timestamp: String(Math.floor(Date.now() / 1000)),
+                  type: "text",
+                  text: { body: "ধন্যবাদ" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const res2 = await processWhatsAppWebhookPost(payload2, mockDeps);
+  assert.equal(res2.messagesInserted, 1);
+  assert.equal(res2.aiRepliesSent.length, 0);
+  assert.equal(replyCalls, 0);
+  assert.ok(messagesList.some((m) => m.wa_message_id === "wamid.in.closed.1"));
 });

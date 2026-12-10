@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, like, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, like, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   orders,
@@ -12,7 +12,7 @@ import {
   type WhatsappMessageDirection,
   type WhatsappMessageRow,
 } from "@/db/schema";
-import { getGeminiApiKey } from "@/lib/env";
+import { getGeminiApiKey, getWhatsAppConfig } from "@/lib/env";
 import { dispatchMetaOutboxById } from "@/lib/meta/capi";
 import { sendNewOrderTelegramAlert } from "@/lib/notifications/telegram";
 import {
@@ -26,7 +26,17 @@ import {
   type DetectedWhatsAppOrder,
   type TranscriptMessageItem,
 } from "./ai-detector";
+import {
+  buildAutoOrderConfirmationMessage,
+  generateBanglaWhatsAppAutoReply,
+} from "./ai-reply";
+import { sendWhatsAppTextMessage, type SendWhatsAppResult } from "./client";
+import { getAiAutoReplySettings } from "./settings";
 import { extractInboundWhatsAppEvents } from "./webhook";
+
+const HUMAN_TAKEOVER_WINDOW_MS = 30 * 60 * 1000;
+
+export type WhatsappSenderType = "customer" | "human" | "ai";
 
 function isMysqlDuplicateError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
@@ -56,6 +66,7 @@ export interface InsertMessageInput {
   conversationId: number;
   waMessageId: string;
   direction: WhatsappMessageDirection;
+  senderType?: WhatsappSenderType;
   body: string;
   createdAt: Date;
 }
@@ -77,6 +88,8 @@ export interface WhatsAppStore {
     orderId: number,
     customerName?: string | null,
   ): Promise<boolean>;
+  hasRecentHumanReply?(conversationId: number, since: Date): Promise<boolean>;
+  getOrderNumberById?(orderId: number): Promise<string | null>;
 }
 
 const drizzleWhatsAppStore: WhatsAppStore = {
@@ -126,8 +139,8 @@ const drizzleWhatsAppStore: WhatsAppStore = {
       throw new Error("Failed to resolve WhatsApp conversation after upsert.");
     }
 
-    const nextStatus: WhatsappConversationStatus =
-      current.status === "closed" ? "open" : current.status;
+    // Keep explicitly closed threads closed so Smart Human Takeover / AI pause persists.
+    const nextStatus: WhatsappConversationStatus = current.status;
 
     await db
       .update(whatsappConversations)
@@ -160,14 +173,26 @@ const drizzleWhatsAppStore: WhatsAppStore = {
       return { inserted: false, message: existingRows[0] };
     }
 
+    const senderType: WhatsappSenderType =
+      input.senderType ??
+      (input.direction === "inbound" ? "customer" : "human");
+
     try {
       const [insertRes] = await db.insert(whatsappMessages).values({
         conversation_id: input.conversationId,
         wa_message_id: input.waMessageId,
         direction: input.direction,
+        sender_type: senderType,
         body: input.body,
         created_at: input.createdAt,
       });
+
+      if (input.direction === "outbound") {
+        await db
+          .update(whatsappConversations)
+          .set({ last_message_at: input.createdAt })
+          .where(eq(whatsappConversations.id, input.conversationId));
+      }
 
       const createdId = Number(insertRes.insertId);
       const createdRows = await db
@@ -216,7 +241,12 @@ const drizzleWhatsAppStore: WhatsAppStore = {
       .select({
         slug: products.slug,
         name: products.name,
+        subtitle: products.subtitle,
         offer_price: products.offer_price,
+        regular_price: products.regular_price,
+        delivery_charge: products.delivery_charge,
+        warranty_text: products.warranty_text,
+        delivery_time_text: products.delivery_time_text,
         max_qty: products.max_qty,
       })
       .from(products)
@@ -245,6 +275,35 @@ const drizzleWhatsAppStore: WhatsAppStore = {
 
     return res.affectedRows > 0;
   },
+
+  async hasRecentHumanReply(conversationId, since) {
+    const rows = await db
+      .select({ id: whatsappMessages.id })
+      .from(whatsappMessages)
+      .where(
+        and(
+          eq(whatsappMessages.conversation_id, conversationId),
+          eq(whatsappMessages.direction, "outbound"),
+          or(
+            isNull(whatsappMessages.sender_type),
+            ne(whatsappMessages.sender_type, "ai"),
+          ),
+          gte(whatsappMessages.created_at, since),
+        ),
+      )
+      .limit(1);
+
+    return rows.length > 0;
+  },
+
+  async getOrderNumberById(orderId) {
+    const rows = await db
+      .select({ order_number: orders.order_number })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .limit(1);
+    return rows[0]?.order_number ?? null;
+  },
 };
 
 export interface WebhookProcessResult {
@@ -253,12 +312,15 @@ export interface WebhookProcessResult {
   duplicatesSkipped: number;
   autoOrdersCreated: CreateOrderResult[];
   dispatchedOutboxIds: number[];
+  aiRepliesSent: string[];
 }
 
 export interface ProcessWebhookDeps {
   store?: WhatsAppStore;
   ordersStore?: OrdersStore;
   geminiApiKey?: string;
+  aiAutoReplyEnabled?: boolean;
+  whatsappConfig?: { phoneNumberId: string; accessToken: string };
   detectOrder?: (params: {
     messages: TranscriptMessageItem[];
     customerNameHint: string | null;
@@ -266,6 +328,19 @@ export interface ProcessWebhookDeps {
     availableProducts: ActiveProductSummary[];
     apiKey: string;
   }) => Promise<DetectedWhatsAppOrder | null>;
+  generateReply?: (params: {
+    messages: TranscriptMessageItem[];
+    customerNameHint: string | null;
+    availableProducts: ActiveProductSummary[];
+    existingOrderNumber: string | null;
+    apiKey: string;
+  }) => Promise<string | null>;
+  sendWhatsAppReply?: (params: {
+    to: string;
+    body: string;
+    phoneNumberId: string;
+    accessToken: string;
+  }) => Promise<SendWhatsAppResult>;
   dispatchOutbox?: (outboxId: number) => Promise<boolean>;
   notifyTelegram?: (order: CreateOrderResult) => Promise<void>;
   deferBackground?: (task: () => Promise<void>) => void;
@@ -277,9 +352,16 @@ export async function processWhatsAppWebhookPost(
 ): Promise<WebhookProcessResult> {
   const store = deps.store ?? drizzleWhatsAppStore;
   const geminiKey = deps.geminiApiKey ?? getGeminiApiKey();
+  const waCreds = deps.whatsappConfig ?? getWhatsAppConfig();
   const detector =
     deps.detectOrder ??
     ((params) => detectConfirmedWhatsAppOrder(params));
+  const generateReplyFn =
+    deps.generateReply ??
+    ((params) => generateBanglaWhatsAppAutoReply(params));
+  const sendReplyFn =
+    deps.sendWhatsAppReply ??
+    ((params) => sendWhatsAppTextMessage(params));
   const dispatchFn =
     deps.dispatchOutbox ?? ((outboxId) => dispatchMetaOutboxById(outboxId));
   const notifyFn =
@@ -295,11 +377,16 @@ export async function processWhatsAppWebhookPost(
         fullAddress: order.fullAddress,
       }));
 
+  const aiAutoReplyEnabled =
+    deps.aiAutoReplyEnabled ??
+    (geminiKey ? (await getAiAutoReplySettings()).enabled : false);
+
   const events = extractInboundWhatsAppEvents(payload);
   let messagesInserted = 0;
   let duplicatesSkipped = 0;
   const autoOrdersCreated: CreateOrderResult[] = [];
   const dispatchedOutboxIds: number[] = [];
+  const aiRepliesSent: string[] = [];
 
   for (const event of events) {
     const conversation = await store.upsertConversationFromInbound({
@@ -315,6 +402,7 @@ export async function processWhatsAppWebhookPost(
       conversationId: conversation.id,
       waMessageId: event.waMessageId,
       direction: "inbound",
+      senderType: "customer",
       body: event.body,
       createdAt: event.receivedAt,
     });
@@ -326,7 +414,20 @@ export async function processWhatsAppWebhookPost(
 
     messagesInserted += 1;
 
-    if (conversation.auto_order_id !== null || !geminiKey) {
+    if (!geminiKey) {
+      continue;
+    }
+
+    const thirtyMinutesAgo = new Date(Date.now() - HUMAN_TAKEOVER_WINDOW_MS);
+    const hasRecentHuman = store.hasRecentHumanReply
+      ? await store.hasRecentHumanReply(conversation.id, thirtyMinutesAgo)
+      : false;
+    const humanTakeoverActive =
+      conversation.status === "closed" || hasRecentHuman;
+    const canAutoReply = aiAutoReplyEnabled && !humanTakeoverActive;
+
+    const shouldDetectOrder = conversation.auto_order_id === null;
+    if (!shouldDetectOrder && !canAutoReply) {
       continue;
     }
 
@@ -335,74 +436,126 @@ export async function processWhatsAppWebhookPost(
       store.listActiveProducts(),
     ]);
 
-    const detected = await detector({
-      messages: recentMessages,
-      customerNameHint: conversation.customer_name,
-      waPhone: conversation.wa_phone,
-      availableProducts: activeProducts,
-      apiKey: geminiKey,
-    });
+    let newlyCreatedOrder: CreateOrderResult | null = null;
 
-    if (!detected) {
+    if (shouldDetectOrder) {
+      const detected = await detector({
+        messages: recentMessages,
+        customerNameHint: conversation.customer_name,
+        waPhone: conversation.wa_phone,
+        availableProducts: activeProducts,
+        apiKey: geminiKey,
+      });
+
+      if (detected) {
+        const createdOrder = await createAdminOrder(
+          {
+            product_slug: detected.productSlug,
+            customer_name: detected.customerName,
+            phone: detected.phone,
+            full_address: detected.fullAddress,
+            district: "",
+            upazila: "",
+            quantity: detected.quantity,
+            discount_amount: 0,
+            note:
+              detected.note ?? "Auto-detected via WhatsApp Cloud API AI detector",
+            order_source: "whatsapp",
+            status: "placed",
+            ctwa_clid: conversation.ctwa_clid,
+            fbclid: null,
+            fbc: null,
+            fbp: null,
+            campaign_id: null,
+            adset_id: null,
+            ad_id: conversation.ad_id,
+            utm_source: conversation.ctwa_clid ? "meta_ctwa" : "whatsapp",
+            utm_medium: "whatsapp",
+          },
+          {
+            adminId: null,
+            idempotencyKey: `wa_auto_${conversation.id}`,
+            historyNote: "Auto-created from confirmed WhatsApp chat via Gemini AI",
+          },
+          deps.ordersStore,
+        );
+
+        if (!createdOrder.deduplicated) {
+          await store.claimAutoOrderForConversation(
+            conversation.id,
+            createdOrder.orderId,
+            detected.customerName,
+          );
+
+          autoOrdersCreated.push(createdOrder);
+          newlyCreatedOrder = createdOrder;
+
+          if (createdOrder.outboxId !== null) {
+            dispatchedOutboxIds.push(createdOrder.outboxId);
+            const outboxId = createdOrder.outboxId;
+            const runBg = async () => {
+              await Promise.allSettled([
+                dispatchFn(outboxId),
+                notifyFn(createdOrder),
+              ]);
+            };
+            if (deps.deferBackground) {
+              deps.deferBackground(runBg);
+            } else {
+              await runBg();
+            }
+          }
+        }
+      }
+    }
+
+    if (!canAutoReply) {
       continue;
     }
 
-    const createdOrder = await createAdminOrder(
-      {
-        product_slug: detected.productSlug,
-        customer_name: detected.customerName,
-        phone: detected.phone,
-        full_address: detected.fullAddress,
-        district: "",
-        upazila: "",
-        quantity: detected.quantity,
-        discount_amount: 0,
-        note: detected.note ?? "Auto-detected via WhatsApp Cloud API AI detector",
-        order_source: "whatsapp",
-        status: "placed",
-        ctwa_clid: conversation.ctwa_clid,
-        fbclid: null,
-        fbc: null,
-        fbp: null,
-        campaign_id: null,
-        adset_id: null,
-        ad_id: conversation.ad_id,
-        utm_source: conversation.ctwa_clid ? "meta_ctwa" : "whatsapp",
-        utm_medium: "whatsapp",
-      },
-      {
-        adminId: null,
-        idempotencyKey: `wa_auto_${conversation.id}`,
-        historyNote: "Auto-created from confirmed WhatsApp chat via Gemini AI",
-      },
-      deps.ordersStore,
-    );
-
-    if (createdOrder.deduplicated) {
-      continue;
+    let replyTextToSend: string | null = null;
+    if (newlyCreatedOrder) {
+      replyTextToSend = buildAutoOrderConfirmationMessage(newlyCreatedOrder);
+    } else {
+      const existingOrderNumber =
+        conversation.auto_order_id && store.getOrderNumberById
+          ? await store.getOrderNumberById(conversation.auto_order_id)
+          : null;
+      replyTextToSend = await generateReplyFn({
+        messages: recentMessages,
+        customerNameHint: conversation.customer_name,
+        availableProducts: activeProducts,
+        existingOrderNumber,
+        apiKey: geminiKey,
+      });
     }
 
-    await store.claimAutoOrderForConversation(
-      conversation.id,
-      createdOrder.orderId,
-      detected.customerName,
-    );
+    if (replyTextToSend && replyTextToSend.trim().length > 0) {
+      try {
+        const sendRes = await sendReplyFn({
+          to: conversation.wa_phone,
+          body: replyTextToSend,
+          phoneNumberId: waCreds.phoneNumberId,
+          accessToken: waCreds.accessToken,
+        });
 
-    autoOrdersCreated.push(createdOrder);
-
-    if (createdOrder.outboxId !== null) {
-      dispatchedOutboxIds.push(createdOrder.outboxId);
-      const outboxId = createdOrder.outboxId;
-      const runBg = async () => {
-        await Promise.allSettled([
-          dispatchFn(outboxId),
-          notifyFn(createdOrder),
-        ]);
-      };
-      if (deps.deferBackground) {
-        deps.deferBackground(runBg);
-      } else {
-        await runBg();
+        if (sendRes.ok) {
+          await store.insertMessageIdempotent({
+            conversationId: conversation.id,
+            waMessageId: sendRes.waMessageId,
+            direction: "outbound",
+            senderType: "ai",
+            body: replyTextToSend,
+            createdAt: new Date(),
+          });
+          aiRepliesSent.push(replyTextToSend);
+        } else {
+          console.warn(
+            `[whatsapp-ai-reply] WhatsApp send skipped/failed for ${conversation.wa_phone}: ${sendRes.error}`,
+          );
+        }
+      } catch (err) {
+        console.error("[whatsapp-ai-reply] Failed sending AI reply:", err);
       }
     }
   }
@@ -413,6 +566,7 @@ export async function processWhatsAppWebhookPost(
     duplicatesSkipped,
     autoOrdersCreated,
     dispatchedOutboxIds,
+    aiRepliesSent,
   };
 }
 
@@ -432,6 +586,7 @@ export interface InboxConversationSummary {
   last_message_body: string | null;
   last_message_direction: WhatsappMessageDirection | null;
   message_count: number;
+  human_takeover_active: boolean;
 }
 
 export interface InboxMessageItem {
@@ -439,6 +594,7 @@ export interface InboxMessageItem {
   conversation_id: number;
   wa_message_id: string;
   direction: WhatsappMessageDirection;
+  sender_type: string | null;
   body: string;
   created_at: string;
 }
@@ -564,6 +720,28 @@ export async function listInboxConversations(params?: {
     });
   }
 
+  const thirtyMinutesAgo = new Date(Date.now() - HUMAN_TAKEOVER_WINDOW_MS);
+  const recentHumanRows = await db
+    .selectDistinct({ conversation_id: whatsappMessages.conversation_id })
+    .from(whatsappMessages)
+    .where(
+      and(
+        sql`${whatsappMessages.conversation_id} IN (${sql.join(
+          convIds.map((id) => sql`${id}`),
+          sql`, `,
+        )})`,
+        eq(whatsappMessages.direction, "outbound"),
+        or(
+          isNull(whatsappMessages.sender_type),
+          ne(whatsappMessages.sender_type, "ai"),
+        ),
+        gte(whatsappMessages.created_at, thirtyMinutesAgo),
+      ),
+    );
+  const recentHumanSet = new Set(
+    recentHumanRows.map((r) => r.conversation_id),
+  );
+
   return convRows.map((row) => {
     const stats = latestMap.get(row.id);
     return {
@@ -582,6 +760,8 @@ export async function listInboxConversations(params?: {
       last_message_body: stats?.body ?? null,
       last_message_direction: stats?.direction ?? null,
       message_count: stats?.count ?? 0,
+      human_takeover_active:
+        row.status === "closed" || recentHumanSet.has(row.id),
     };
   });
 }
@@ -619,6 +799,13 @@ export async function getInboxConversationDetail(
     .orderBy(asc(whatsappMessages.id));
 
   const lastMsg = msgs[msgs.length - 1];
+  const cutoffMs = Date.now() - HUMAN_TAKEOVER_WINDOW_MS;
+  const hasRecentHuman = msgs.some(
+    (m) =>
+      m.direction === "outbound" &&
+      m.sender_type !== "ai" &&
+      m.created_at.getTime() >= cutoffMs,
+  );
 
   return {
     conversation: {
@@ -637,12 +824,14 @@ export async function getInboxConversationDetail(
       last_message_body: lastMsg?.body ?? null,
       last_message_direction: lastMsg?.direction ?? null,
       message_count: msgs.length,
+      human_takeover_active: conv.status === "closed" || hasRecentHuman,
     },
     messages: msgs.map((m) => ({
       id: m.id,
       conversation_id: m.conversation_id,
       wa_message_id: m.wa_message_id,
       direction: m.direction,
+      sender_type: m.sender_type ?? null,
       body: m.body,
       created_at: m.created_at.toISOString(),
     })),
@@ -653,12 +842,15 @@ export async function recordOutboundWhatsAppMessage(params: {
   conversationId: number;
   waMessageId: string;
   body: string;
+  senderType?: "human" | "ai";
 }): Promise<InboxMessageItem> {
   const now = new Date();
+  const senderType = params.senderType ?? "human";
   const [res] = await db.insert(whatsappMessages).values({
     conversation_id: params.conversationId,
     wa_message_id: params.waMessageId,
     direction: "outbound",
+    sender_type: senderType,
     body: params.body,
     created_at: now,
   });
@@ -673,6 +865,7 @@ export async function recordOutboundWhatsAppMessage(params: {
     conversation_id: params.conversationId,
     wa_message_id: params.waMessageId,
     direction: "outbound",
+    sender_type: senderType,
     body: params.body,
     created_at: now.toISOString(),
   };

@@ -12,7 +12,12 @@ export interface TranscriptMessageItem {
 export interface ActiveProductSummary {
   slug: string;
   name: string;
+  subtitle?: string;
   offer_price: number;
+  regular_price?: number;
+  delivery_charge?: number;
+  warranty_text?: string;
+  delivery_time_text?: string;
   max_qty: number;
 }
 

@@ -204,6 +204,7 @@ export const whatsappMessages = mysqlTable(
       .references(() => whatsappConversations.id, { onDelete: "cascade" }),
     wa_message_id: varchar("wa_message_id", { length: 128 }).notNull(),
     direction: mysqlEnum("direction", WHATSAPP_MESSAGE_DIRECTION_VALUES).notNull(),
+    sender_type: varchar("sender_type", { length: 16 }),
     body: text("body").notNull(),
     created_at: timestamp("created_at").defaultNow().notNull(),
   },
@@ -212,6 +213,12 @@ export const whatsappMessages = mysqlTable(
     index("whatsapp_messages_conversation_id_idx").on(table.conversation_id),
   ],
 );
+
+export const appSettings = mysqlTable("app_settings", {
+  setting_key: varchar("setting_key", { length: 100 }).primaryKey(),
+  setting_value: varchar("setting_value", { length: 500 }).notNull(),
+  updated_at: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+});
 
 export type ProductRow = typeof products.$inferSelect;
 export type NewProductRow = typeof products.$inferInsert;

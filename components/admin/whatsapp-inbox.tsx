@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
+  Bot,
   CheckCircle2,
   Megaphone,
   MessageSquare,
@@ -13,6 +14,7 @@ import {
   Search,
   Send,
   ShoppingBag,
+  UserCheck,
 } from "lucide-react";
 import {
   WhatsappOrderModal,
@@ -30,6 +32,7 @@ import type {
 interface WhatsappInboxProps {
   initialConversations: InboxConversationSummary[];
   products: AdminProductOption[];
+  initialAiAutoReply: { enabled: boolean; geminiConfigured: boolean };
 }
 
 const STATUS_FILTERS: Array<{ value: string; label: string }> = [
@@ -66,11 +69,20 @@ function toDisplayPhone(waPhone: string): string {
 export function WhatsappInbox({
   initialConversations,
   products,
+  initialAiAutoReply,
 }: WhatsappInboxProps) {
   const [conversations, setConversations] = useState(initialConversations);
   const [statusFilter, setStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [loadingList, setLoadingList] = useState(false);
+
+  const [aiAutoReplyEnabled, setAiAutoReplyEnabled] = useState(
+    initialAiAutoReply.enabled,
+  );
+  const [geminiConfigured, setGeminiConfigured] = useState(
+    initialAiAutoReply.geminiConfigured,
+  );
+  const [togglingAi, setTogglingAi] = useState(false);
 
   const [selectedId, setSelectedId] = useState<number | null>(
     initialConversations[0]?.id ?? null,
@@ -214,6 +226,37 @@ export function WhatsappInbox({
     }
   }
 
+  async function handleToggleAiAutoReply() {
+    setTogglingAi(true);
+    setFeedbackError(null);
+    const nextEnabled = !aiAutoReplyEnabled;
+    try {
+      const res = await fetch("/api/admin/whatsapp/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        enabled?: boolean;
+        geminiConfigured?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFeedbackError(data.error ?? "Failed to update AI Auto-Reply setting.");
+        return;
+      }
+      setAiAutoReplyEnabled(Boolean(data.enabled));
+      if (typeof data.geminiConfigured === "boolean") {
+        setGeminiConfigured(data.geminiConfigured);
+      }
+    } catch {
+      setFeedbackError("Network error updating AI Auto-Reply setting.");
+    } finally {
+      setTogglingAi(false);
+    }
+  }
+
   function openCreateOrderFromChat() {
     if (!activeConversation) return;
     const localPhone = toDisplayPhone(activeConversation.wa_phone);
@@ -275,7 +318,28 @@ export function WhatsappInbox({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleAiAutoReply()}
+            disabled={togglingAi}
+            aria-pressed={aiAutoReplyEnabled}
+            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition disabled:opacity-60 ${
+              aiAutoReplyEnabled
+                ? "bg-[#138B89] text-white shadow-xs hover:bg-[#0E6E6C]"
+                : "border border-[#D4E2EA] bg-slate-100 text-slate-700 hover:bg-slate-200"
+            }`}
+          >
+            <Bot className="h-4 w-4" />
+            <span>AI Auto-Reply: {aiAutoReplyEnabled ? "ON" : "OFF"}</span>
+          </button>
+
+          {!geminiConfigured && (
+            <span className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+              GEMINI_API_KEY not set
+            </span>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -506,6 +570,17 @@ export function WhatsappInbox({
                       </span>
                     </Link>
                   )}
+
+                  {activeConversation.human_takeover_active && (
+                    <span className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
+                      <UserCheck className="h-3.5 w-3.5" />
+                      <span>
+                        {activeConversation.status === "closed"
+                          ? "Chat Closed · AI Paused"
+                          : "Human Takeover Active · AI Paused 30m"}
+                      </span>
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -518,6 +593,7 @@ export function WhatsappInbox({
                 ) : (
                   messages.map((msg) => {
                     const isOutbound = msg.direction === "outbound";
+                    const isAiReply = isOutbound && msg.sender_type === "ai";
                     return (
                       <div
                         key={msg.id}
@@ -525,16 +601,22 @@ export function WhatsappInbox({
                       >
                         <div
                           className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap shadow-2xs sm:max-w-[75%] ${
-                            isOutbound
-                              ? "rounded-br-xs bg-[#10334B] text-white"
-                              : "rounded-bl-xs border border-[#DCE8EE] bg-white text-[#102A3D]"
+                            isAiReply
+                              ? "rounded-br-xs bg-[#138B89] text-white"
+                              : isOutbound
+                                ? "rounded-br-xs bg-[#10334B] text-white"
+                                : "rounded-bl-xs border border-[#DCE8EE] bg-white text-[#102A3D]"
                           }`}
                         >
                           {msg.body}
                         </div>
                         <span className="mt-1 px-1 text-[10px] text-slate-400">
-                          {isOutbound ? "Admin" : "Customer"} ·{" "}
-                          {formatChatTime(msg.created_at)}
+                          {isAiReply
+                            ? "AI Assistant"
+                            : isOutbound
+                              ? "Admin"
+                              : "Customer"}{" "}
+                          · {formatChatTime(msg.created_at)}
                         </span>
                       </div>
                     );
