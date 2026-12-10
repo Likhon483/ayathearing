@@ -6,6 +6,9 @@ import {
   ArrowLeft,
   Bot,
   CheckCircle2,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
   Megaphone,
   MessageSquare,
   Phone,
@@ -16,6 +19,10 @@ import {
   ShoppingBag,
   UserCheck,
 } from "lucide-react";
+import {
+  WhatsappMediaModal,
+  type MediaVaultItem,
+} from "@/components/admin/whatsapp-media-modal";
 import {
   WhatsappOrderModal,
   type AdminProductOption,
@@ -34,6 +41,7 @@ interface WhatsappInboxProps {
   initialConversations: InboxConversationSummary[];
   products: AdminProductOption[];
   initialAiAutoReply: AiAutoReplySettings;
+  initialMediaItems?: MediaVaultItem[];
   initialWarning?: string | null;
 }
 
@@ -72,6 +80,7 @@ export function WhatsappInbox({
   initialConversations,
   products,
   initialAiAutoReply,
+  initialMediaItems = [],
   initialWarning = null,
 }: WhatsappInboxProps) {
   const [conversations, setConversations] = useState(initialConversations);
@@ -111,6 +120,11 @@ export function WhatsappInbox({
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [orderPrefill, setOrderPrefill] =
     useState<WhatsappOrderPrefill | null>(null);
+
+  const [mediaItems, setMediaItems] =
+    useState<MediaVaultItem[]>(initialMediaItems);
+  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [sendingMediaId, setSendingMediaId] = useState<number | null>(null);
 
   const fetchConversations = useCallback(
     async (nextStatus = statusFilter, nextSearch = searchQuery) => {
@@ -210,6 +224,44 @@ export function WhatsappInbox({
       setFeedbackError("Network error sending WhatsApp reply.");
     } finally {
       setSendingReply(false);
+    }
+  }
+
+  async function handleQuickSendMedia(media: MediaVaultItem) {
+    if (!activeConversation) return;
+
+    setSendingMediaId(media.id);
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+
+    try {
+      const res = await fetch("/api/admin/whatsapp/send-media", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: activeConversation.id,
+          mediaId: media.id,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: InboxMessageItem;
+        error?: string;
+      };
+
+      if (!res.ok || !data.ok || !data.message) {
+        setFeedbackError(data.error ?? "Failed to send WhatsApp media.");
+        return;
+      }
+
+      setMessages((prev) => [...prev, data.message!]);
+      setFeedbackSuccess(`Sent "${media.title}" to customer.`);
+      await fetchConversations();
+    } catch {
+      setFeedbackError("Network error sending WhatsApp media.");
+    } finally {
+      setSendingMediaId(null);
     }
   }
 
@@ -406,6 +458,15 @@ export function WhatsappInbox({
               {lastDiagnostic}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={() => setMediaModalOpen(true)}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#D4E2EA] bg-white px-3.5 py-2 text-xs font-bold text-[#10334B] transition hover:bg-[#F3F8FA]"
+          >
+            <FolderOpen className="h-4 w-4 text-[#138B89]" />
+            <span>Media Library ({mediaItems.length})</span>
+          </button>
 
           <button
             type="button"
@@ -709,6 +770,33 @@ export function WhatsappInbox({
                   </div>
                 )}
 
+                {mediaItems.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                    {mediaItems.map((media) => {
+                      const isSending = sendingMediaId === media.id;
+                      return (
+                        <button
+                          key={media.id}
+                          type="button"
+                          disabled={sendingMediaId !== null || sendingReply}
+                          onClick={() => void handleQuickSendMedia(media)}
+                          title={`1-click send ${media.media_type}: ${media.title}`}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-[#B7D0DC] bg-[#F3F8FA] px-3 py-1 text-xs font-bold text-[#10334B] transition hover:border-[#138B89] hover:bg-[#E6F4F3] disabled:opacity-50"
+                        >
+                          {media.media_type === "video" ? (
+                            <Film className="h-3.5 w-3.5 text-[#138B89]" />
+                          ) : (
+                            <ImageIcon className="h-3.5 w-3.5 text-[#138B89]" />
+                          )}
+                          <span>
+                            {isSending ? "Sending..." : media.title}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                   <textarea
                     rows={2}
@@ -738,6 +826,13 @@ export function WhatsappInbox({
         prefill={orderPrefill}
         onClose={() => setOrderModalOpen(false)}
         onCreated={handleOrderCreatedFromChat}
+      />
+
+      <WhatsappMediaModal
+        open={mediaModalOpen}
+        items={mediaItems}
+        onClose={() => setMediaModalOpen(false)}
+        onUpdated={(nextItems) => setMediaItems(nextItems)}
       />
     </div>
   );

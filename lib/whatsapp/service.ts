@@ -9,6 +9,7 @@ import {
   type OrderStatus,
   type WhatsappConversationRow,
   type WhatsappConversationStatus,
+  type WhatsappMediaRow,
   type WhatsappMessageDirection,
   type WhatsappMessageRow,
 } from "@/db/schema";
@@ -31,7 +32,20 @@ import {
   EXACT_ORDER_CONFIRMED_REPLY,
   EXACT_PRODUCT_ORDER_CARD,
 } from "./ayat-templates";
-import { sendWhatsAppTextMessage, type SendWhatsAppResult } from "./client";
+import {
+  sendWhatsAppMediaMessage,
+  sendWhatsAppTextMessage,
+  type SendWhatsAppMediaParams,
+  type SendWhatsAppResult,
+} from "./client";
+import { listWhatsAppMedia } from "./media";
+import {
+  buildMediaFollowUpBanglaReply,
+  buildMediaOutboundMessageBody,
+  detectMediaAutoSendIntent,
+  doesTriggerMatchIntent,
+  sanitizeMediaCaption,
+} from "./media-utils";
 import { withWhatsAppSchemaHealing } from "./schema-guard";
 import {
   isAiAutoReplyEnabled,
@@ -99,6 +113,7 @@ export interface WhatsAppStore {
     conversationId: number,
     customerName: string,
   ): Promise<void>;
+  listAutoSendMedia?(): Promise<WhatsappMediaRow[]>;
 }
 
 const drizzleWhatsAppStore: WhatsAppStore = {
@@ -337,6 +352,10 @@ const drizzleWhatsAppStore: WhatsAppStore = {
         .where(eq(whatsappConversations.id, conversationId));
     });
   },
+
+  async listAutoSendMedia() {
+    return listWhatsAppMedia();
+  },
 };
 
 export interface WebhookProcessResult {
@@ -379,6 +398,9 @@ export interface ProcessWebhookDeps {
     phoneNumberId: string;
     accessToken: string;
   }) => Promise<SendWhatsAppResult>;
+  sendWhatsAppMedia?: (
+    params: SendWhatsAppMediaParams,
+  ) => Promise<SendWhatsAppResult>;
   dispatchOutbox?: (outboxId: number) => Promise<boolean>;
   notifyTelegram?: (order: CreateOrderResult) => Promise<void>;
   recordDiagnostic?: (status: string) => Promise<void>;
@@ -399,6 +421,9 @@ export async function processWhatsAppWebhookPost(
   const sendReplyFn =
     deps.sendWhatsAppReply ??
     ((params) => sendWhatsAppTextMessage(params));
+  const sendMediaFn =
+    deps.sendWhatsAppMedia ??
+    ((params) => sendWhatsAppMediaMessage(params));
   const recordDiagnosticFn =
     deps.recordDiagnostic ??
     (deps.store ? async () => undefined : recordAiDiagnosticStatus);
@@ -520,6 +545,64 @@ export async function processWhatsAppWebhookPost(
       ) {
         replyTextToSend = buildMissingOrderFieldsReply(extracted.missingFields);
         winningModel = extracted.model ?? "order-field-prompt";
+      }
+    }
+
+    if (!replyTextToSend && !alreadyConfirmedInChat) {
+      const mediaIntent = detectMediaAutoSendIntent(event.body);
+      if (
+        mediaIntent !== "none" &&
+        store.listAutoSendMedia &&
+        waCreds.phoneNumberId &&
+        waCreds.accessToken
+      ) {
+        try {
+          const vaultItems = await store.listAutoSendMedia();
+          const matchedMedia = vaultItems.filter(
+            (item) =>
+              doesTriggerMatchIntent(item.auto_send_trigger, mediaIntent) &&
+              (Boolean(item.meta_media_id) || Boolean(item.source_url)),
+          );
+
+          const sentMediaTypes: Array<"image" | "video"> = [];
+          for (const item of matchedMedia) {
+            const cleanCaption = sanitizeMediaCaption(item.caption);
+            const sendMediaRes = await sendMediaFn({
+              to: conversation.wa_phone,
+              mediaType: item.media_type,
+              metaMediaId: item.meta_media_id,
+              sourceUrl: item.source_url,
+              caption: cleanCaption,
+              phoneNumberId: waCreds.phoneNumberId,
+              accessToken: waCreds.accessToken,
+            });
+            if (sendMediaRes.ok) {
+              sentMediaTypes.push(item.media_type);
+              await store.insertMessageIdempotent({
+                conversationId: conversation.id,
+                waMessageId: sendMediaRes.waMessageId,
+                direction: "outbound",
+                senderType: "ai",
+                body: buildMediaOutboundMessageBody(
+                  item.media_type,
+                  item.title,
+                  cleanCaption,
+                ),
+                createdAt: new Date(),
+              });
+            }
+          }
+
+          if (sentMediaTypes.length > 0) {
+            replyTextToSend = buildMediaFollowUpBanglaReply(sentMediaTypes);
+            winningModel = "auto-media-vault";
+          }
+        } catch (mediaErr) {
+          console.warn(
+            "[whatsapp-ai-media] Auto-send media check failed:",
+            mediaErr instanceof Error ? mediaErr.message : String(mediaErr),
+          );
+        }
       }
     }
 

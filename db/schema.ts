@@ -220,6 +220,45 @@ export const appSettings = mysqlTable("app_settings", {
   updated_at: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
 });
 
+export const MEDIA_TYPE_VALUES = ["image", "video"] as const;
+export type MediaType = (typeof MEDIA_TYPE_VALUES)[number];
+
+export const AUTO_SEND_TRIGGER_VALUES = [
+  "none",
+  "photo",
+  "video",
+  "both",
+] as const;
+export type AutoSendTrigger = (typeof AUTO_SEND_TRIGGER_VALUES)[number];
+
+export const whatsappMediaLibrary = mysqlTable(
+  "whatsapp_media_library",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    title: varchar("title", { length: 120 }).notNull(),
+    media_type: varchar("media_type", { length: 16 })
+      .$type<MediaType>()
+      .notNull(),
+    source_url: varchar("source_url", { length: 500 }),
+    mime_type: varchar("mime_type", { length: 64 }).notNull(),
+    caption: varchar("caption", { length: 500 }),
+    meta_media_id: varchar("meta_media_id", { length: 128 }),
+    meta_media_uploaded_at: timestamp("meta_media_uploaded_at"),
+    auto_send_trigger: varchar("auto_send_trigger", { length: 32 })
+      .$type<AutoSendTrigger>()
+      .notNull()
+      .default("none"),
+    sort_order: int("sort_order").notNull().default(0),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_wa_media_trigger_sort").on(
+      table.auto_send_trigger,
+      table.sort_order,
+    ),
+  ],
+);
+
 export type ProductRow = typeof products.$inferSelect;
 export type NewProductRow = typeof products.$inferInsert;
 export type OrderRow = typeof orders.$inferSelect;
@@ -228,6 +267,9 @@ export type OrderStatusHistoryRow = typeof orderStatusHistory.$inferSelect;
 export type AdminUserRow = typeof adminUsers.$inferSelect;
 export type MetaEventOutboxRow = typeof metaEventOutbox.$inferSelect;
 export type WhatsappConversationRow = typeof whatsappConversations.$inferSelect;
-export type NewWhatsappConversationRow = typeof whatsappConversations.$inferInsert;
+export type NewWhatsappConversationRow =
+  typeof whatsappConversations.$inferInsert;
 export type WhatsappMessageRow = typeof whatsappMessages.$inferSelect;
 export type NewWhatsappMessageRow = typeof whatsappMessages.$inferInsert;
+export type WhatsappMediaRow = typeof whatsappMediaLibrary.$inferSelect;
+export type NewWhatsappMediaRow = typeof whatsappMediaLibrary.$inferInsert;

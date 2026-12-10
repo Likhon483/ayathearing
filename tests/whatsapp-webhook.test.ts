@@ -11,6 +11,7 @@ import type {
   OrderRow,
   ProductRow,
   WhatsappConversationRow,
+  WhatsappMediaRow,
   WhatsappMessageRow,
 } from "../db/schema";
 import {
@@ -34,11 +35,21 @@ import {
   OFFICIAL_SUPPORT_PHONE,
   sanitizeAiBrandOutput,
 } from "../lib/whatsapp/ai-reply";
-import { sendWhatsAppTextMessage } from "../lib/whatsapp/client";
+import {
+  sendWhatsAppMediaMessage,
+  sendWhatsAppTextMessage,
+  uploadMediaToWhatsAppCloud,
+} from "../lib/whatsapp/client";
 import {
   callGeminiWithFallback,
   GEMINI_MODELS_PRIORITY_CHAIN,
 } from "../lib/whatsapp/gemini-client";
+import {
+  buildMediaFollowUpBanglaReply,
+  detectMediaAutoSendIntent,
+  isMetaMediaStale,
+  validateMediaUploadFile,
+} from "../lib/whatsapp/media-utils";
 import {
   processWhatsAppWebhookPost,
   type WhatsAppStore,
@@ -1219,4 +1230,215 @@ test("9-model failover chain triggers across errors, formats Gemma safely withou
     failDiagResult.aiDiagnostic?.includes("WHATSAPP_PHONE_NUMBER_ID"),
   );
   assert.equal(recordedDiagnostics[0], failDiagResult.aiDiagnostic);
+});
+
+test("WhatsApp Zero-Disk Media Vault: trigger detection, Meta streaming upload, and webhook auto-delivery", async () => {
+  // 1) Intent detection & file validation
+  assert.equal(detectMediaAutoSendIntent("আসল ছবি দেখতে চাই"), "photo");
+  assert.equal(detectMediaAutoSendIntent("ডিভাইসের ডেমো ভিডিও দিন"), "video");
+  assert.equal(
+    detectMediaAutoSendIntent("Please send photo and demo video"),
+    "both",
+  );
+  assert.equal(detectMediaAutoSendIntent("দাম কত?"), "none");
+
+  assert.equal(validateMediaUploadFile("image/jpeg", 1024 * 500).ok, true);
+  assert.equal(validateMediaUploadFile("image/jpeg", 6 * 1024 * 1024).ok, false);
+  assert.equal(validateMediaUploadFile("video/mp4", 10 * 1024 * 1024).ok, true);
+  assert.equal(validateMediaUploadFile("video/mp4", 20 * 1024 * 1024).ok, false);
+  assert.equal(validateMediaUploadFile("application/pdf", 1024).ok, false);
+
+  const thirtyDaysAgo = new Date(Date.now() - 26 * 24 * 60 * 60 * 1000);
+  const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  assert.equal(isMetaMediaStale(thirtyDaysAgo), true);
+  assert.equal(isMetaMediaStale(twoDaysAgo), false);
+
+  const followUp = buildMediaFollowUpBanglaReply(["image", "video"]);
+  assert.ok(followUp.includes("AYAT Premium Hearing Aid"));
+  for (const banned of ["ভাইয়া", "ভাইয়া", "আপু", "ভাই", "স্যার", "ম্যাডাম"]) {
+    assert.ok(!followUp.includes(banned), `Unexpected honorific: ${banned}`);
+  }
+
+  // 2) Zero-disk uploadMediaToWhatsAppCloud streams FormData directly to Meta /media
+  let uploadCallUrl = "";
+  let uploadAuthHeader = "";
+  let uploadBodyIsFormData = false;
+  const uploadResult = await uploadMediaToWhatsAppCloud({
+    buffer: new Uint8Array([1, 2, 3, 4]),
+    mimeType: "image/jpeg",
+    fileName: "device-box.jpg",
+    phoneNumberId: "1122334455",
+    accessToken: "wa_secret_token",
+    fetchFn: (async (url, init) => {
+      uploadCallUrl = String(url);
+      const headers = init?.headers as Record<string, string> | undefined;
+      uploadAuthHeader = headers?.Authorization ?? "";
+      uploadBodyIsFormData = init?.body instanceof FormData;
+      return new Response(JSON.stringify({ id: "meta_media_998877" }), {
+        status: 200,
+      });
+    }) as typeof fetch,
+  });
+
+  assert.equal(uploadResult.ok, true);
+  if (uploadResult.ok) {
+    assert.equal(uploadResult.mediaId, "meta_media_998877");
+  }
+  assert.equal(
+    uploadCallUrl,
+    "https://graph.facebook.com/v21.0/1122334455/media",
+  );
+  assert.equal(uploadAuthHeader, "Bearer wa_secret_token");
+  assert.equal(uploadBodyIsFormData, true);
+
+  // 3) sendWhatsAppMediaMessage sends meta_media_id payload without disk URLs
+  const sentPayloads: Array<Record<string, unknown>> = [];
+  const directMediaRes = await sendWhatsAppMediaMessage({
+    to: "8801711223344",
+    mediaType: "image",
+    metaMediaId: "meta_media_998877",
+    caption: "AYAT Premium Hearing Aid আসল বক্স",
+    phoneNumberId: "1122334455",
+    accessToken: "wa_secret_token",
+    fetchFn: (async (_url, init) => {
+      sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({ messages: [{ id: "wamid.out.media.1" }] }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+
+  assert.equal(directMediaRes.ok, true);
+  assert.deepEqual(sentPayloads[0]?.image, {
+    id: "meta_media_998877",
+    caption: "AYAT Premium Hearing Aid আসল বক্স",
+  });
+
+  // 4) Webhook auto-delivery sends matching photo & video from vault + follow-up text
+  const { store, messagesList } = createInMemoryWhatsAppStore([SAMPLE_PRODUCT]);
+  const { ordersStore } = createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
+
+  const mockVaultItems: WhatsappMediaRow[] = [
+    {
+      id: 1,
+      title: "আসল ছবি",
+      media_type: "image",
+      source_url: null,
+      mime_type: "image/jpeg",
+      caption: "AYAT Premium Hearing Aid — আসল বক্স ও ডিভাইস",
+      meta_media_id: "meta_img_001",
+      meta_media_uploaded_at: new Date(),
+      auto_send_trigger: "photo",
+      sort_order: 1,
+      created_at: new Date(),
+    },
+    {
+      id: 2,
+      title: "ডেমো ভিডিও",
+      media_type: "video",
+      source_url: null,
+      mime_type: "video/mp4",
+      caption: null,
+      meta_media_id: "meta_vid_002",
+      meta_media_uploaded_at: new Date(),
+      auto_send_trigger: "video",
+      sort_order: 2,
+      created_at: new Date(),
+    },
+    {
+      id: 3,
+      title: "অন্য ম্যানুয়াল ছবি",
+      media_type: "image",
+      source_url: null,
+      mime_type: "image/png",
+      caption: null,
+      meta_media_id: "meta_img_manual",
+      meta_media_uploaded_at: new Date(),
+      auto_send_trigger: "none",
+      sort_order: 3,
+      created_at: new Date(),
+    },
+  ];
+
+  const storeWithMedia: WhatsAppStore = {
+    ...store,
+    listAutoSendMedia: async () => mockVaultItems,
+  };
+
+  const sentMediaArgs: Array<{ mediaType: string; metaMediaId: string | null | undefined }> = [];
+  const sentTextArgs: string[] = [];
+
+  const autoMediaResult = await processWhatsAppWebhookPost(
+    {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: "8801755667788", profile: { name: "Karim" } }],
+                messages: [
+                  {
+                    id: "wamid.in.media.req.1",
+                    from: "8801755667788",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: "text",
+                    text: { body: "ভাইয়া আসল ছবি ও ডেমো ভিডিও দিন তো" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      store: storeWithMedia,
+      ordersStore,
+      geminiApiKey: "fake_gemini_key",
+      aiAutoReplyEnabled: true,
+      whatsappConfig: {
+        phoneNumberId: "1122334455",
+        accessToken: "wa_secret_token",
+      },
+      extractOrderDetails: async () => ({
+        customerName: null,
+        phone: null,
+        fullAddress: null,
+        allThreePresent: false,
+        missingFields: [],
+        model: "none",
+      }),
+      sendWhatsAppMedia: async (params) => {
+        sentMediaArgs.push({
+          mediaType: params.mediaType,
+          metaMediaId: params.metaMediaId,
+        });
+        return {
+          ok: true,
+          waMessageId: `wamid.out.auto.${sentMediaArgs.length}`,
+        };
+      },
+      sendWhatsAppReply: async (params) => {
+        sentTextArgs.push(params.body);
+        return { ok: true, waMessageId: "wamid.out.auto.followup" };
+      },
+    },
+  );
+
+  assert.equal(sentMediaArgs.length, 2);
+  assert.deepEqual(sentMediaArgs, [
+    { mediaType: "image", metaMediaId: "meta_img_001" },
+    { mediaType: "video", metaMediaId: "meta_vid_002" },
+  ]);
+  assert.equal(autoMediaResult.aiRepliesSent.length, 1);
+  assert.equal(sentTextArgs.length, 1);
+  assert.ok(sentTextArgs[0]?.includes("আসল ছবি ও ডেমো ভিডিও"));
+  assert.ok(
+    messagesList.some((m) => m.body.includes("[MEDIA:IMAGE] আসল ছবি")),
+  );
+  assert.ok(
+    messagesList.some((m) => m.body.includes("[MEDIA:VIDEO] ডেমো ভিডিও")),
+  );
 });

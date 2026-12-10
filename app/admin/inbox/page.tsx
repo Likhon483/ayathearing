@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { products } from "@/db/schema";
 import { requireAdminPage } from "@/lib/auth";
 import { getGeminiApiKey, getStoreUrl, getWhatsAppConfig } from "@/lib/env";
+import { listWhatsAppMedia } from "@/lib/whatsapp/media";
 import { ensureWhatsAppSchemaReady } from "@/lib/whatsapp/schema-guard";
 import {
   listInboxConversations,
@@ -38,37 +39,53 @@ export default async function AdminInboxPage() {
     lastDiagnosticAt: null,
   };
 
-  const [initialConversations, activeProducts, initialAiAutoReply] =
-    await Promise.all([
-      listInboxConversations({ status: "all", q: "", limit: 100 }).catch(
-        (error): InboxConversationSummary[] => {
-          console.error("[/admin/inbox] Failed loading conversations:", error);
-          initialWarning =
-            "WhatsApp Inbox database tables/columns could not be loaded automatically. Apply pending SQL migrations in phpMyAdmin if conversations do not appear.";
-          return [];
-        },
-      ),
-      db
-        .select({
-          id: products.id,
-          slug: products.slug,
-          name: products.name,
-          offer_price: products.offer_price,
-          delivery_charge: products.delivery_charge,
-          max_qty: products.max_qty,
-        })
-        .from(products)
-        .where(eq(products.is_active, true))
-        .orderBy(asc(products.id))
-        .catch((error) => {
-          console.error("[/admin/inbox] Failed loading products:", error);
-          return [];
-        }),
-      getAiAutoReplySettings().catch((error) => {
-        console.error("[/admin/inbox] Failed loading AI settings:", error);
-        return fallbackAiSettings;
+  const [
+    initialConversations,
+    activeProducts,
+    initialAiAutoReply,
+    initialMediaRows,
+  ] = await Promise.all([
+    listInboxConversations({ status: "all", q: "", limit: 100 }).catch(
+      (error): InboxConversationSummary[] => {
+        console.error("[/admin/inbox] Failed loading conversations:", error);
+        initialWarning =
+          "WhatsApp Inbox database tables/columns could not be loaded automatically. Apply pending SQL migrations in phpMyAdmin if conversations do not appear.";
+        return [];
+      },
+    ),
+    db
+      .select({
+        id: products.id,
+        slug: products.slug,
+        name: products.name,
+        offer_price: products.offer_price,
+        delivery_charge: products.delivery_charge,
+        max_qty: products.max_qty,
+      })
+      .from(products)
+      .where(eq(products.is_active, true))
+      .orderBy(asc(products.id))
+      .catch((error) => {
+        console.error("[/admin/inbox] Failed loading products:", error);
+        return [];
       }),
-    ]);
+    getAiAutoReplySettings().catch((error) => {
+      console.error("[/admin/inbox] Failed loading AI settings:", error);
+      return fallbackAiSettings;
+    }),
+    listWhatsAppMedia().catch((error) => {
+      console.error("[/admin/inbox] Failed loading media vault:", error);
+      return [];
+    }),
+  ]);
+
+  const initialMediaItems = initialMediaRows.map((item) => ({
+    ...item,
+    meta_media_uploaded_at: item.meta_media_uploaded_at
+      ? item.meta_media_uploaded_at.toISOString()
+      : null,
+    created_at: item.created_at.toISOString(),
+  }));
 
   return (
     <AdminShell admin={admin} storeUrl={getStoreUrl()}>
@@ -76,6 +93,7 @@ export default async function AdminInboxPage() {
         initialConversations={initialConversations}
         products={activeProducts}
         initialAiAutoReply={initialAiAutoReply}
+        initialMediaItems={initialMediaItems}
         initialWarning={initialWarning}
       />
     </AdminShell>
