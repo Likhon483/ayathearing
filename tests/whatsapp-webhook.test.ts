@@ -30,7 +30,13 @@ import {
 } from "../lib/whatsapp/ayat-templates";
 import { extractOrderContactDetails } from "../lib/whatsapp/ai-detector";
 import {
+  buildFunnelStage3Presentation,
+  FUNNEL_STAGE_1_WELCOME,
+  FUNNEL_STAGE_2_PROBLEM_FAMILY,
+  FUNNEL_STAGE_2_PROBLEM_SELF,
+  FUNNEL_STAGE_4_COLLECT_ORDER,
   generateBanglaWhatsAppAutoReply,
+  generateBanglaWhatsAppAutoReplyWithStatus,
   OFFICIAL_BRAND_PRODUCT_NAME,
   OFFICIAL_SUPPORT_PHONE,
   sanitizeAiBrandOutput,
@@ -1441,4 +1447,233 @@ test("WhatsApp Zero-Disk Media Vault: trigger detection, Meta streaming upload, 
   assert.ok(
     messagesList.some((m) => m.body.includes("[MEDIA:VIDEO] ডেমো ভিডিও")),
   );
+});
+
+test("4-Step Consultative Sales Funnel: Welcome -> Problem Discovery -> Empathetic Presentation -> Order Collection -> Manual Confirmation + Objection Q&A", async () => {
+  const { store, conversations, messagesList } = createInMemoryWhatsAppStore([
+    SAMPLE_PRODUCT,
+  ]);
+  const { ordersStore, ordersById } =
+    createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
+
+  // Verify zero honorifics, zero Warranty wording, and zero ** markdown across all funnel templates
+  const funnelTemplates = [
+    FUNNEL_STAGE_1_WELCOME,
+    FUNNEL_STAGE_2_PROBLEM_SELF,
+    FUNNEL_STAGE_2_PROBLEM_FAMILY,
+    buildFunnelStage3Presentation("self"),
+    buildFunnelStage3Presentation("family"),
+    FUNNEL_STAGE_4_COLLECT_ORDER,
+  ];
+  for (const tpl of funnelTemplates) {
+    assert.ok(
+      !/(^|[\s,।!?;:"'()])(?:ভাইয়া|ভাইয়া|ভাই|আপু|স্যার|ম্যাডাম)(?=$|[\s,।!?;:"'().])/.test(
+        tpl,
+      ),
+    );
+    assert.ok(!/J-886|warranty|ওয়ারেন্টি|ওয়ারেন্টি/i.test(tpl));
+    assert.ok(!tpl.includes("**"));
+  }
+
+  const sentReplies: string[] = [];
+  let replyCounter = 0;
+
+  const sendWebhookTurn = async (
+    waPhone: string,
+    msgId: string,
+    text: string,
+    overrideGenerateReply?: typeof generateBanglaWhatsAppAutoReply,
+  ) =>
+    processWhatsAppWebhookPost(
+      {
+        object: "whatsapp_business_account",
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  contacts: [{ wa_id: waPhone, profile: { name: "Test User" } }],
+                  messages: [
+                    {
+                      id: msgId,
+                      from: waPhone,
+                      timestamp: String(Math.floor(Date.now() / 1000) + replyCounter),
+                      type: "text",
+                      text: { body: text },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        store,
+        ordersStore,
+        geminiApiKey: "fake_gemini_key",
+        aiAutoReplyEnabled: true,
+        whatsappConfig: { phoneNumberId: "99887766", accessToken: "wa_tok" },
+        extractOrderDetails: (params) =>
+          extractOrderContactDetails({ ...params, apiKey: "" }),
+        generateReply: overrideGenerateReply,
+        sendWhatsAppReply: async (params) => {
+          replyCounter += 1;
+          sentReplies.push(params.body);
+          return { ok: true, waMessageId: `wamid.out.funnel.${replyCounter}` };
+        },
+      },
+    );
+
+  // --- Family Flow: Stage 1 -> Stage 2 (Family) -> Stage 3 (Family) -> Objection Q&A -> Stage 4 -> Stage 5 ---
+  const familyPhone = "8801710000111";
+
+  // Turn 1: Greeting -> Stage 1 Welcome
+  await sendWebhookTurn(familyPhone, "wamid.f.1", "আসসালামু আলাইকুম");
+  assert.equal(sentReplies[0], FUNNEL_STAGE_1_WELCOME);
+
+  // Turn 2: For Father -> Stage 2 Problem Discovery (Family adaptation: "উনি")
+  await sendWebhookTurn(familyPhone, "wamid.f.2", "বাবার জন্য নিতে চাচ্ছি");
+  assert.equal(sentReplies[1], FUNNEL_STAGE_2_PROBLEM_FAMILY);
+  assert.ok(sentReplies[1]?.includes("উনি সাধারণত কী ধরনের সমস্যা অনুভব করেন?"));
+
+  // Turn 3: Describes hearing problem (including "কম শুনেন") -> Stage 3 Empathetic Presentation ("উনার")
+  await sendWebhookTurn(
+    familyPhone,
+    "wamid.f.3",
+    "উনি কানে কম শুনেন এবং টিভির সাউন্ড বেশি দিয়ে শুনতে হয়",
+  );
+  assert.equal(sentReplies[2], buildFunnelStage3Presentation("family"));
+  assert.ok(sentReplies[2]?.includes("উনার সমস্যার কথা বুঝতে পারছি। ❤️"));
+  assert.ok(sentReplies[2]?.includes("২,৪৯০ টাকা"));
+  assert.ok(sentReplies[2]?.includes("৩ মাসের Replacement Guarantee"));
+  assert.ok(sentReplies[2]?.includes("অর্ডার করতে আগ্রহী?"));
+
+  // Turn 4: Customer asks a battery objection before ordering -> goes to Gemini Q&A (never pushy CTAs)
+  let capturedGeminiBody = "";
+  const mockGeminiQAFetch = (async (_url, init) => {
+    capturedGeminiBody = String(init?.body ?? "");
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: "জি, মাত্র ২ ঘণ্টায় ফুল চার্জ হলে একবার চার্জে সর্বোচ্চ ৫০ ঘণ্টা পর্যন্ত অনায়াসে ব্যবহার করা যায়।",
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+
+  await sendWebhookTurn(
+    familyPhone,
+    "wamid.f.4",
+    "চার্জ কতক্ষণ থাকে?",
+    (params) =>
+      generateBanglaWhatsAppAutoReply({
+        ...params,
+        fetchFn: mockGeminiQAFetch,
+      }),
+  );
+
+  const parsedGeminiBody = JSON.parse(capturedGeminiBody) as {
+    generationConfig?: {
+      maxOutputTokens?: number;
+      thinkingConfig?: { thinkingBudget?: number };
+    };
+    system_instruction?: { parts?: Array<{ text?: string }> };
+  };
+  assert.equal(parsedGeminiBody.generationConfig?.maxOutputTokens, 650);
+  assert.equal(parsedGeminiBody.generationConfig?.thinkingConfig?.thinkingBudget, 0);
+  const sysText = parsedGeminiBody.system_instruction?.parts?.[0]?.text ?? "";
+  assert.ok(sysText.includes("4-STEP CONSULTATIVE SALES FUNNEL"));
+  assert.ok(sysText.includes("NEVER append pushy CTAs"));
+  assert.ok(sentReplies[3]?.includes("৫০ ঘণ্টা"));
+  assert.ok(!sentReplies[3]?.includes("অর্ডার করতে আপনার নাম"));
+  assert.ok(!sentReplies[3]?.includes("কল করুন 01402038494"));
+
+  // Turn 5: Customer confirms interest -> Stage 4 Collect Order Info
+  await sendWebhookTurn(familyPhone, "wamid.f.5", "হ্যাঁ, অর্ডার করতে আগ্রহী");
+  assert.equal(sentReplies[4], FUNNEL_STAGE_4_COLLECT_ORDER);
+
+  // Turn 6: Customer shares Name, Phone, Address -> Stage 5 Exact Manual Order Confirmation (NO auto DB order)
+  const stage5Res = await sendWebhookTurn(
+    familyPhone,
+    "wamid.f.6",
+    "নাম: মো. কামাল হোসেন\nমোবাইল: 01710000111\nঠিকানা: উত্তরা সেক্টর ৭, ঢাকা",
+  );
+  assert.equal(sentReplies[5], EXACT_ORDER_CONFIRMED_REPLY);
+  assert.equal(stage5Res.autoOrdersCreated.length, 0);
+  assert.equal(ordersById.size, 0);
+  assert.equal(conversations.get(familyPhone)?.customer_name, "মো. কামাল হোসেন");
+  assert.equal(conversations.get(familyPhone)?.status, "open");
+
+  // --- Self Flow: Stage 2 (Self) -> Stage 3 (Self "আপনার") ---
+  const selfPhone = "8801810000222";
+  await sendWebhookTurn(selfPhone, "wamid.s.1", "Hello");
+  assert.equal(sentReplies[6], FUNNEL_STAGE_1_WELCOME);
+  await sendWebhookTurn(selfPhone, "wamid.s.2", "নিজের জন্য");
+  assert.equal(sentReplies[7], FUNNEL_STAGE_2_PROBLEM_SELF);
+  await sendWebhookTurn(selfPhone, "wamid.s.3", "দূরের কথা অস্পষ্ট লাগে");
+  assert.equal(sentReplies[8], buildFunnelStage3Presentation("self"));
+  assert.ok(sentReplies[8]?.includes("আপনার সমস্যার কথা বুঝতে পারছি। ❤️"));
+
+  // --- Direct-Intent Shortcut in Message 1: price question routes to Gemini Q&A directly ---
+  const directPhone = "8801910000333";
+  let directPromptSeen = "";
+  const directRes = await generateBanglaWhatsAppAutoReplyWithStatus({
+    messages: [
+      {
+        direction: "inbound",
+        body: "দাম কত?",
+        createdAt: new Date(),
+      },
+    ],
+    customerNameHint: null,
+    availableProducts: [SAMPLE_PRODUCT],
+    existingOrderNumber: null,
+    apiKey: "fake_gemini_key",
+    fetchFn: (async (_url, init) => {
+      directPromptSeen = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: "AYAT Premium Hearing Aid-এর অফার মূল্য ২,৪৯০ টাকা এবং সারা বাংলাদেশে ডেলিভারি সম্পূর্ণ ফ্রি। Hearing Aid-টি কি নিজের জন্য নাকি পরিবারের কারো জন্য নিতে চাচ্ছেন?",
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch,
+  });
+  assert.equal(directRes.ok, true);
+  assert.ok(directPromptSeen.includes("DIRECT-INTENT SHORTCUT"));
+
+  await sendWebhookTurn(
+    directPhone,
+    "wamid.d.1",
+    "দাম কত?",
+    async () =>
+      "AYAT Premium Hearing Aid-এর অফার মূল্য ২,৪৯০ টাকা। Hearing Aid-টি নিজের জন্য নাকি পরিবারের কারো জন্য নিতে চাচ্ছেন?",
+  );
+  assert.ok(sentReplies[9]?.includes("২,৪৯০ টাকা"));
+  assert.ok(sentReplies[9]?.includes("নিজের জন্য নাকি পরিবারের কারো জন্য"));
+
+  // Following Direct-Intent invitation, replying "মায়ের জন্য" picks up cleanly at Stage 2!
+  await sendWebhookTurn(directPhone, "wamid.d.2", "মায়ের জন্য");
+  assert.equal(sentReplies[10], FUNNEL_STAGE_2_PROBLEM_FAMILY);
+  assert.ok(messagesList.length > 0);
 });

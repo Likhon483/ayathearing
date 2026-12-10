@@ -20,6 +20,7 @@ export interface CallGeminiParams {
   gemmaPrompt?: string;
   temperature: number;
   maxOutputTokens?: number;
+  thinkingBudget?: number;
   responseMimeType?: "application/json" | "text/plain";
   timeoutMs?: number;
   fetchFn?: typeof fetch;
@@ -87,6 +88,10 @@ function buildGenerateContentBody(model: string, params: CallGeminiParams) {
       ...(params.responseMimeType
         ? { responseMimeType: params.responseMimeType }
         : {}),
+      thinkingConfig: {
+        thinkingBudget:
+          typeof params.thinkingBudget === "number" ? params.thinkingBudget : 0,
+      },
     },
   };
 }

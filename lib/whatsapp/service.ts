@@ -24,6 +24,7 @@ import {
   type TranscriptMessageItem,
 } from "./ai-detector";
 import {
+  detectConsultativeFunnelReply,
   generateBanglaWhatsAppAutoReplyWithStatus,
   isFullProductCardIntent,
   sanitizeAiBrandOutput,
@@ -528,10 +529,7 @@ export async function processWhatsAppWebhookPost(
       });
 
       if (extracted.allThreePresent && extracted.customerName) {
-        if (
-          (!conversation.customer_name || !conversation.customer_name.trim()) &&
-          store.updateConversationCustomerName
-        ) {
+        if (store.updateConversationCustomerName) {
           await store.updateConversationCustomerName(
             conversation.id,
             extracted.customerName,
@@ -607,19 +605,38 @@ export async function processWhatsAppWebhookPost(
     }
 
     if (!replyTextToSend) {
-      if (
+      const existingOrderNumber =
+        conversation.auto_order_id && store.getOrderNumberById
+          ? await store.getOrderNumberById(conversation.auto_order_id)
+          : null;
+
+      const stage3AlreadyShown = recentMessages.some(
+        (m) =>
+          m.direction === "outbound" &&
+          (/AYAT Premium Hearing Aid সম্পর্কে জানাতে চাই/.test(m.body) ||
+            /আপনি কি পণ্যটি সম্পর্কে আরও কিছু জানতে চান/.test(m.body)),
+      );
+
+      const funnelMatch = !alreadyConfirmedInChat
+        ? detectConsultativeFunnelReply(
+            recentMessages,
+            event.body,
+            existingOrderNumber,
+          )
+        : null;
+
+      if (funnelMatch) {
+        replyTextToSend = funnelMatch.reply;
+        winningModel = funnelMatch.stage;
+      } else if (
         !customGenerateReply &&
         !alreadyConfirmedInChat &&
+        !stage3AlreadyShown &&
         isFullProductCardIntent(event.body)
       ) {
         replyTextToSend = EXACT_PRODUCT_ORDER_CARD;
         winningModel = "ayat-product-card";
       } else {
-        const existingOrderNumber =
-          conversation.auto_order_id && store.getOrderNumberById
-            ? await store.getOrderNumberById(conversation.auto_order_id)
-            : null;
-
         if (customGenerateReply) {
           const text = await customGenerateReply({
             messages: recentMessages,
