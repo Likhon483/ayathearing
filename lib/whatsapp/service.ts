@@ -566,8 +566,10 @@ export async function processWhatsAppWebhookPost(
     }
 
     let replyTextToSend: string | null = null;
+    let winningModel = "ai-reply";
     if (newlyCreatedOrder) {
       replyTextToSend = buildAutoOrderConfirmationMessage(newlyCreatedOrder);
+      winningModel = "order-confirmation";
     } else {
       const existingOrderNumber =
         conversation.auto_order_id && store.getOrderNumberById
@@ -587,6 +589,7 @@ export async function processWhatsAppWebhookPost(
           continue;
         }
         replyTextToSend = text;
+        winningModel = "custom";
       } else {
         const genRes = await generateBanglaWhatsAppAutoReplyWithStatus({
           messages: recentMessages,
@@ -603,6 +606,7 @@ export async function processWhatsAppWebhookPost(
           continue;
         }
         replyTextToSend = genRes.text;
+        winningModel = genRes.model;
       }
     }
 
@@ -628,8 +632,8 @@ export async function processWhatsAppWebhookPost(
           const tsLabel = new Date().toISOString();
           await setDiagnostic(
             newlyCreatedOrder
-              ? `OK (${tsLabel}) · Order ${newlyCreatedOrder.orderNumber}`
-              : `OK (${tsLabel})`,
+              ? `OK via ${winningModel} (${tsLabel}) · Order ${newlyCreatedOrder.orderNumber}`
+              : `OK via ${winningModel} (${tsLabel})`,
           );
         } else {
           await setDiagnostic(sendRes.error);

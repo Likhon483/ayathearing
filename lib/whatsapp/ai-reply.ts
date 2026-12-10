@@ -77,11 +77,10 @@ function formatCatalogForMasterPrompt(products: ActiveProductSummary[]): string 
     .join("\n");
 }
 
-export function buildMasterSystemPrompt(params: {
+export function buildMasterSystemPolicy(params: {
   productsBlock: string;
   customerNameHint: string | null;
   existingOrderNumber: string | null;
-  transcript: string;
 }): string {
   return [
     "You are the official Customer Support & Brand Protection Assistant for **AYAT Hearing Care** (Tagline: Better Hearing, Better Life).",
@@ -123,13 +122,43 @@ export function buildMasterSystemPrompt(params: {
     params.customerNameHint
       ? `WhatsApp profile name hint: ${params.customerNameHint} (still ask Step 1 politely if customer has not stated their delivery name in chat).`
       : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function buildMasterSystemPrompt(params: {
+  productsBlock: string;
+  customerNameHint: string | null;
+  existingOrderNumber: string | null;
+  transcript: string;
+}): string {
+  const policy = buildMasterSystemPolicy({
+    productsBlock: params.productsBlock,
+    customerNameHint: params.customerNameHint,
+    existingOrderNumber: params.existingOrderNumber,
+  });
+
+  return [
+    policy,
     "",
     "### RECENT CONVERSATION",
     params.transcript,
     "",
     "Write ONLY the direct WhatsApp reply text (no JSON, no markdown fences, no quotation marks around the whole message):",
-  ]
-    .filter(Boolean)
+  ].join("\n");
+}
+
+function formatTranscriptLines(
+  messages: TranscriptMessageItem[],
+  maxCount: number,
+): string {
+  return messages
+    .slice(-maxCount)
+    .map(
+      (msg) =>
+        `${msg.direction === "inbound" ? "Customer" : "Support"}: ${sanitizeAiBrandOutput(msg.body)}`,
+    )
     .join("\n");
 }
 
@@ -157,28 +186,38 @@ export async function generateBanglaWhatsAppAutoReplyWithStatus(
     return { ok: false, error: "No conversation messages to reply to" };
   }
 
-  const transcript = messages
-    .slice(-16)
-    .map(
-      (msg) =>
-        `${msg.direction === "inbound" ? "Customer" : "Support"}: ${sanitizeAiBrandOutput(msg.body)}`,
-    )
-    .join("\n");
-
+  const transcriptFull = formatTranscriptLines(messages, 16);
+  // Keep Gemma history capped to last 6 turns to stay well below 16K TPM.
+  const transcriptGemma = formatTranscriptLines(messages, 6);
   const productsBlock = formatCatalogForMasterPrompt(availableProducts);
-  const prompt = buildMasterSystemPrompt({
+  const systemInstruction = buildMasterSystemPolicy({
     productsBlock,
     customerNameHint,
     existingOrderNumber,
-    transcript,
+  });
+
+  const userPrompt = [
+    "### RECENT CONVERSATION",
+    transcriptFull,
+    "",
+    "Write ONLY the direct WhatsApp reply text (no JSON, no markdown fences, no quotation marks around the whole message):",
+  ].join("\n");
+
+  const gemmaPrompt = buildMasterSystemPrompt({
+    productsBlock,
+    customerNameHint,
+    existingOrderNumber,
+    transcript: transcriptGemma,
   });
 
   const result = await callGeminiWithFallback({
     apiKey: trimmedKey,
-    prompt,
+    systemInstruction,
+    prompt: userPrompt,
+    gemmaPrompt,
     temperature: 0.3,
     maxOutputTokens: 380,
-    timeoutMs: 10_000,
+    timeoutMs: 6_000,
     fetchFn,
   });
 

@@ -51,6 +51,13 @@ export interface DetectOrderParams {
 export async function detectConfirmedWhatsAppOrder(
   params: DetectOrderParams,
 ): Promise<DetectedWhatsAppOrder | null> {
+  const res = await detectConfirmedWhatsAppOrderWithMeta(params);
+  return res.order;
+}
+
+export async function detectConfirmedWhatsAppOrderWithMeta(
+  params: DetectOrderParams,
+): Promise<{ order: DetectedWhatsAppOrder | null; model: string | null }> {
   const {
     messages,
     customerNameHint,
@@ -60,16 +67,17 @@ export async function detectConfirmedWhatsAppOrder(
   } = params;
 
   if (!apiKey || messages.length === 0 || availableProducts.length === 0) {
-    return null;
+    return { order: null, model: null };
   }
 
-  const transcript = messages
-    .slice(-20)
-    .map(
-      (msg) =>
-        `${msg.direction === "inbound" ? "Customer" : "Admin"}: ${msg.body}`,
-    )
-    .join("\n");
+  const buildTranscript = (maxCount: number) =>
+    messages
+      .slice(-maxCount)
+      .map(
+        (msg) =>
+          `${msg.direction === "inbound" ? "Customer" : "Admin"}: ${msg.body}`,
+      )
+      .join("\n");
 
   const productsCatalog = availableProducts
     .map(
@@ -78,7 +86,7 @@ export async function detectConfirmedWhatsAppOrder(
     )
     .join("\n");
 
-  const systemPrompt = [
+  const instructionBlock = [
     "You extract verified Cash-on-Delivery (COD) orders from AYAT Hearing Care (AYAT Premium Hearing Aid) WhatsApp chats in Bangla, Banglish, or English.",
     "Return ONLY valid JSON matching this schema:",
     '{"confirmed": boolean, "customer_name": string|null, "phone": string|null, "full_address": string|null, "product_slug": string|null, "quantity": number|null, "note": string|null}',
@@ -95,36 +103,40 @@ export async function detectConfirmedWhatsAppOrder(
     customerNameHint
       ? `WhatsApp profile name hint (only use if customer didn't give a different name): ${customerNameHint}`
       : "",
-    "",
-    "Conversation transcript:",
-    transcript,
   ]
     .filter(Boolean)
     .join("\n");
 
+  const userPrompt = `Conversation transcript:\n${buildTranscript(20)}`;
+  const gemmaPrompt = `${instructionBlock}\n\nConversation transcript (last 6 messages):\n${buildTranscript(6)}`;
+
   try {
     const result = await callGeminiWithFallback({
       apiKey,
-      prompt: systemPrompt,
+      systemInstruction: instructionBlock,
+      prompt: userPrompt,
+      gemmaPrompt,
       temperature: 0,
       responseMimeType: "application/json",
-      timeoutMs: 12_000,
+      timeoutMs: 6_000,
       fetchFn,
     });
 
     if (!result.ok) {
-      return null;
+      return { order: null, model: null };
     }
 
-    const cleanedText = result.text
+    const stripped = result.text
       .replace(/^```json\s*/i, "")
       .replace(/```$/i, "")
       .trim();
+    const jsonMatch = stripped.match(/\{[\s\S]*\}/);
+    const cleanedText = jsonMatch ? jsonMatch[0] : stripped;
 
     const parsedJson = JSON.parse(cleanedText) as unknown;
     const parsed = geminiDetectionSchema.safeParse(parsedJson);
     if (!parsed.success || !parsed.data.confirmed) {
-      return null;
+      return { order: null, model: result.model };
     }
 
     const customerName = parsed.data.customer_name?.trim() ?? "";
@@ -139,7 +151,7 @@ export async function detectConfirmedWhatsAppOrder(
       !normalizedPhone ||
       fullAddress.length < 4
     ) {
-      return null;
+      return { order: null, model: result.model };
     }
 
     const matchedProduct =
@@ -147,7 +159,7 @@ export async function detectConfirmedWhatsAppOrder(
       availableProducts[0];
 
     if (!matchedProduct) {
-      return null;
+      return { order: null, model: result.model };
     }
 
     const quantity = Math.min(
@@ -156,15 +168,20 @@ export async function detectConfirmedWhatsAppOrder(
     );
 
     return {
-      customerName,
-      phone: normalizedPhone,
-      fullAddress,
-      productSlug: matchedProduct.slug,
-      quantity,
-      note: parsed.data.note?.trim() ? parsed.data.note.trim().slice(0, 400) : null,
+      order: {
+        customerName,
+        phone: normalizedPhone,
+        fullAddress,
+        productSlug: matchedProduct.slug,
+        quantity,
+        note: parsed.data.note?.trim()
+          ? parsed.data.note.trim().slice(0, 400)
+          : null,
+      },
+      model: result.model,
     };
   } catch (error) {
     console.error("[whatsapp-ai-detector] Detection skipped due to error:", error);
-    return null;
+    return { order: null, model: null };
   }
 }

@@ -28,7 +28,10 @@ import {
   sanitizeAiBrandOutput,
 } from "../lib/whatsapp/ai-reply";
 import { sendWhatsAppTextMessage } from "../lib/whatsapp/client";
-import { callGeminiWithFallback } from "../lib/whatsapp/gemini-client";
+import {
+  callGeminiWithFallback,
+  GEMINI_MODELS_PRIORITY_CHAIN,
+} from "../lib/whatsapp/gemini-client";
 import {
   processWhatsAppWebhookPost,
   type WhatsAppStore,
@@ -633,7 +636,7 @@ test("Gemini AI Auto-Reply answers customer question in Bangla via Graph API and
   assert.equal(result.messagesInserted, 1);
   assert.equal(result.autoOrdersCreated.length, 0);
   assert.equal(result.aiRepliesSent.length, 1);
-  assert.ok(result.aiDiagnostic?.startsWith("OK ("));
+  assert.ok(result.aiDiagnostic?.startsWith("OK via "));
   assert.equal(geminiPrompts.length, 1);
   assert.ok(geminiPrompts[0]?.includes(OFFICIAL_BRAND_PRODUCT_NAME));
   assert.ok(!geminiPrompts[0]?.includes("J-886"));
@@ -1007,52 +1010,163 @@ test("Master brand protection filter removes legacy model numbers/warranty and g
   assert.ok(messagesList.some((m) => m.wa_message_id === "wamid.in.off.test"));
 });
 
-test("Gemini client trims key, sends x-goog-api-key header, falls back to gemini-2.0-flash, and captures diagnostics", async () => {
-  const attemptedUrls: string[] = [];
-  const attemptedHeaders: string[] = [];
+test("9-model failover chain triggers across errors, formats Gemma safely without system_instruction, and falls back to /v1beta/models discovery", async () => {
+  assert.deepEqual([...GEMINI_MODELS_PRIORITY_CHAIN], [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3-flash",
+    "gemini-4-hydrogen",
+    "gemma-4-31b-it",
+    "gemma-4-26b-it",
+  ]);
 
-  const fallbackResult = await callGeminiWithFallback({
-    apiKey: "  test_gemini_secret_key  \n",
-    prompt: "দাম কত?",
-    temperature: 0.2,
+  // 1) Failover across first 7 Gemini models (429/404/503/empty/throw/400/429) -> succeeds on gemma-4-31b-it
+  const calledModels: string[] = [];
+  const bodiesByModel = new Map<string, string>();
+  const tenMessages = Array.from({ length: 10 }, (_, idx) => ({
+    direction: (idx % 2 === 0 ? "inbound" : "outbound") as "inbound" | "outbound",
+    body: `MsgMarker_${idx + 1}`,
+    createdAt: new Date(Date.now() + idx * 1000),
+  }));
+
+  const { generateBanglaWhatsAppAutoReplyWithStatus } = await import(
+    "../lib/whatsapp/ai-reply"
+  );
+
+  const gemmaFallbackRes = await generateBanglaWhatsAppAutoReplyWithStatus({
+    messages: tenMessages,
+    customerNameHint: "Karim",
+    availableProducts: [SAMPLE_PRODUCT],
+    existingOrderNumber: null,
+    apiKey: "  test_gemini_secret_key \n",
     fetchFn: (async (url, init) => {
-      attemptedUrls.push(String(url));
+      const urlStr = String(url);
       const headers = init?.headers as Record<string, string> | undefined;
-      attemptedHeaders.push(headers?.["x-goog-api-key"] ?? "");
-      if (attemptedUrls.length === 1) {
+      assert.equal(headers?.["x-goog-api-key"], "test_gemini_secret_key");
+      assert.ok(!urlStr.includes("test_gemini_secret_key"));
+
+      const match = urlStr.match(/\/models\/([^:]+):generateContent/);
+      const modelName = decodeURIComponent(match?.[1] ?? "");
+      calledModels.push(modelName);
+      bodiesByModel.set(modelName, String(init?.body ?? ""));
+
+      if (modelName === "gemini-3.5-flash-lite") {
+        return new Response(JSON.stringify({ error: { message: "Quota" } }), { status: 429 });
+      }
+      if (modelName === "gemini-3.1-flash-lite") {
+        return new Response(JSON.stringify({ error: { message: "Not found" } }), { status: 404 });
+      }
+      if (modelName === "gemini-2.5-flash-lite") {
+        return new Response(JSON.stringify({ error: { message: "Overloaded" } }), { status: 503 });
+      }
+      if (modelName === "gemini-3.8-flash") {
+        return new Response(JSON.stringify({ candidates: [{ finishReason: "MAX_TOKENS" }] }), { status: 200 });
+      }
+      if (modelName === "gemini-3.6-flash") {
+        throw new Error("Socket timeout");
+      }
+      if (modelName === "gemini-3-flash") {
+        return new Response(JSON.stringify({ error: { message: "Bad request" } }), { status: 400 });
+      }
+      if (modelName === "gemini-4-hydrogen") {
+        return new Response(JSON.stringify({ error: { message: "Rate limit" } }), { status: 429 });
+      }
+      if (modelName === "gemma-4-31b-it") {
         return new Response(
-          JSON.stringify({ error: { message: "Model not found" } }),
-          { status: 404 },
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [{ text: "দাম ২,৪৯০ টাকা। আপনার নামটি বলবেন?" }],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
         );
       }
-      return new Response(
-        JSON.stringify({
-          candidates: [
-            {
-              content: {
-                parts: [{ text: "দাম ২,৪৯০ টাকা।" }],
-              },
-            },
-          ],
-        }),
-        { status: 200 },
-      );
+      return new Response("unexpected", { status: 500 });
     }) as typeof fetch,
   });
 
-  assert.equal(fallbackResult.ok, true);
-  if (fallbackResult.ok) {
-    assert.equal(fallbackResult.model, "gemini-2.0-flash");
-    assert.equal(fallbackResult.text, "দাম ২,৪৯০ টাকা।");
+  assert.equal(gemmaFallbackRes.ok, true);
+  if (gemmaFallbackRes.ok) {
+    assert.equal(gemmaFallbackRes.model, "gemma-4-31b-it");
+    assert.ok(gemmaFallbackRes.text.includes("২,৪৯০"));
   }
-  assert.equal(attemptedUrls.length, 2);
-  assert.ok(attemptedUrls[0]?.includes("gemini-2.5-flash"));
-  assert.ok(attemptedUrls[1]?.includes("gemini-2.0-flash"));
-  assert.ok(!attemptedUrls[0]?.includes("test_gemini_secret_key"));
-  assert.equal(attemptedHeaders[0], "test_gemini_secret_key");
-  assert.equal(attemptedHeaders[1], "test_gemini_secret_key");
+  assert.deepEqual(calledModels, GEMINI_MODELS_PRIORITY_CHAIN.slice(0, 8));
 
-  // Verify webhook captures Graph API failure in aiDiagnostic cleanly
+  // Verify Gemma request excluded system_instruction and capped transcript to last 6 messages
+  const gemmaBody = JSON.parse(bodiesByModel.get("gemma-4-31b-it") ?? "{}") as {
+    system_instruction?: unknown;
+    contents: Array<{ parts: Array<{ text: string }> }>;
+    generationConfig: { responseMimeType?: unknown };
+  };
+  assert.equal(gemmaBody.system_instruction, undefined);
+  assert.equal(gemmaBody.generationConfig.responseMimeType, undefined);
+  const gemmaText = gemmaBody.contents[0]?.parts[0]?.text ?? "";
+  assert.ok(gemmaText.includes("AYAT Premium Hearing Aid"));
+  assert.ok(!gemmaText.includes("MsgMarker_1\n"));
+  assert.ok(!gemmaText.includes("MsgMarker_4"));
+  assert.ok(gemmaText.includes("MsgMarker_5"));
+  assert.ok(gemmaText.includes("MsgMarker_10"));
+
+  // 2) If all 9 hardcoded models fail, dynamically discover via GET /v1beta/models
+  const discoveryCalls: string[] = [];
+  const discoveryResult = await callGeminiWithFallback({
+    apiKey: "test_gemini_secret_key",
+    prompt: "হ্যালো",
+    temperature: 0.2,
+    fetchFn: (async (url, init) => {
+      const urlStr = String(url);
+      const headers = init?.headers as Record<string, string> | undefined;
+      assert.equal(headers?.["x-goog-api-key"], "test_gemini_secret_key");
+
+      if (urlStr === "https://generativelanguage.googleapis.com/v1beta/models") {
+        discoveryCalls.push("LIST_MODELS");
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: "models/gemini-2.0-flash", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-4-tts", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/text-embedding-004", supportedGenerationMethods: ["embedContent"] },
+              { name: "models/gemini-3.1-flash-lite-preview", supportedGenerationMethods: ["generateContent"] },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      const match = urlStr.match(/\/models\/([^:]+):generateContent/);
+      const modelName = decodeURIComponent(match?.[1] ?? "");
+      discoveryCalls.push(modelName);
+      if (modelName === "gemini-3.1-flash-lite-preview") {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              { content: { parts: [{ text: "আসসালামু আলাইকুম!" }] } },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: "Not available" } }), { status: 404 });
+    }) as typeof fetch,
+  });
+
+  assert.equal(discoveryResult.ok, true);
+  if (discoveryResult.ok) {
+    assert.equal(discoveryResult.model, "gemini-3.1-flash-lite-preview");
+    assert.equal(discoveryResult.text, "আসসালামু আলাইকুম!");
+  }
+  assert.ok(discoveryCalls.includes("LIST_MODELS"));
+  assert.ok(!discoveryCalls.includes("gemini-2.0-flash"));
+  assert.ok(!discoveryCalls.includes("gemini-4-tts"));
+
+  // 3) Verify webhook captures Graph API failure in aiDiagnostic cleanly
   const { store } = createInMemoryWhatsAppStore([SAMPLE_PRODUCT]);
   const { ordersStore } = createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
   const recordedDiagnostics: string[] = [];
