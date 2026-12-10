@@ -33,6 +33,7 @@ interface WhatsappInboxProps {
   initialConversations: InboxConversationSummary[];
   products: AdminProductOption[];
   initialAiAutoReply: { enabled: boolean; geminiConfigured: boolean };
+  initialWarning?: string | null;
 }
 
 const STATUS_FILTERS: Array<{ value: string; label: string }> = [
@@ -70,6 +71,7 @@ export function WhatsappInbox({
   initialConversations,
   products,
   initialAiAutoReply,
+  initialWarning = null,
 }: WhatsappInboxProps) {
   const [conversations, setConversations] = useState(initialConversations);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -307,6 +309,12 @@ export function WhatsappInbox({
   return (
     <div className="space-y-4">
       {/* Top Header */}
+      {initialWarning && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
+          {initialWarning}
+        </div>
+      )}
+
       <div className="flex flex-col gap-3 rounded-2xl border border-[#DCE8EE] bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="flex items-center gap-2 text-lg font-extrabold text-[#10334B] sm:text-xl">

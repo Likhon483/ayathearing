@@ -4,17 +4,39 @@ import { WhatsappInbox } from "@/components/admin/whatsapp-inbox";
 import { db } from "@/db";
 import { products } from "@/db/schema";
 import { requireAdminPage } from "@/lib/auth";
-import { getStoreUrl } from "@/lib/env";
-import { listInboxConversations } from "@/lib/whatsapp/service";
+import { getGeminiApiKey, getStoreUrl } from "@/lib/env";
+import { ensureWhatsAppSchemaReady } from "@/lib/whatsapp/schema-guard";
+import {
+  listInboxConversations,
+  type InboxConversationSummary,
+} from "@/lib/whatsapp/service";
 import { getAiAutoReplySettings } from "@/lib/whatsapp/settings";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminInboxPage() {
   const admin = await requireAdminPage();
+  let initialWarning: string | null = null;
+
+  await ensureWhatsAppSchemaReady().catch((error) => {
+    console.error("[/admin/inbox] Self-healing schema check failed:", error);
+  });
+
+  const fallbackAiSettings = {
+    enabled: getGeminiApiKey().length > 0,
+    geminiConfigured: getGeminiApiKey().length > 0,
+  };
+
   const [initialConversations, activeProducts, initialAiAutoReply] =
     await Promise.all([
-      listInboxConversations({ status: "all", q: "", limit: 100 }),
+      listInboxConversations({ status: "all", q: "", limit: 100 }).catch(
+        (error): InboxConversationSummary[] => {
+          console.error("[/admin/inbox] Failed loading conversations:", error);
+          initialWarning =
+            "WhatsApp Inbox database tables/columns could not be loaded automatically. Apply pending SQL migrations in phpMyAdmin if conversations do not appear.";
+          return [];
+        },
+      ),
       db
         .select({
           id: products.id,
@@ -26,8 +48,15 @@ export default async function AdminInboxPage() {
         })
         .from(products)
         .where(eq(products.is_active, true))
-        .orderBy(asc(products.id)),
-      getAiAutoReplySettings(),
+        .orderBy(asc(products.id))
+        .catch((error) => {
+          console.error("[/admin/inbox] Failed loading products:", error);
+          return [];
+        }),
+      getAiAutoReplySettings().catch((error) => {
+        console.error("[/admin/inbox] Failed loading AI settings:", error);
+        return fallbackAiSettings;
+      }),
     ]);
 
   return (
@@ -36,6 +65,7 @@ export default async function AdminInboxPage() {
         initialConversations={initialConversations}
         products={activeProducts}
         initialAiAutoReply={initialAiAutoReply}
+        initialWarning={initialWarning}
       />
     </AdminShell>
   );

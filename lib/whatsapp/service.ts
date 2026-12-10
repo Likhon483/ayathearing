@@ -31,6 +31,7 @@ import {
   generateBanglaWhatsAppAutoReply,
 } from "./ai-reply";
 import { sendWhatsAppTextMessage, type SendWhatsAppResult } from "./client";
+import { withWhatsAppSchemaHealing } from "./schema-guard";
 import { getAiAutoReplySettings } from "./settings";
 import { extractInboundWhatsAppEvents } from "./webhook";
 
@@ -94,146 +95,154 @@ export interface WhatsAppStore {
 
 const drizzleWhatsAppStore: WhatsAppStore = {
   async upsertConversationFromInbound(input) {
-    const existingRows = await db
-      .select()
-      .from(whatsappConversations)
-      .where(eq(whatsappConversations.wa_phone, input.waPhone))
-      .limit(1);
+    return withWhatsAppSchemaHealing(async () => {
+      const existingRows = await db
+        .select()
+        .from(whatsappConversations)
+        .where(eq(whatsappConversations.wa_phone, input.waPhone))
+        .limit(1);
 
-    const existing = existingRows[0];
-    if (!existing) {
-      try {
-        const [insertRes] = await db.insert(whatsappConversations).values({
-          wa_phone: input.waPhone,
-          customer_name: input.customerName,
-          ctwa_clid: input.ctwaClid,
-          ad_id: input.adId,
-          headline: input.headline,
+      const existing = existingRows[0];
+      if (!existing) {
+        try {
+          const [insertRes] = await db.insert(whatsappConversations).values({
+            wa_phone: input.waPhone,
+            customer_name: input.customerName,
+            ctwa_clid: input.ctwaClid,
+            ad_id: input.adId,
+            headline: input.headline,
+            last_message_at: input.lastMessageAt,
+            status: "open",
+          });
+
+          const insertedId = Number(insertRes.insertId);
+          const createdRows = await db
+            .select()
+            .from(whatsappConversations)
+            .where(eq(whatsappConversations.id, insertedId))
+            .limit(1);
+          if (createdRows[0]) {
+            return createdRows[0];
+          }
+        } catch (error) {
+          if (!isMysqlDuplicateError(error)) {
+            throw error;
+          }
+        }
+      }
+
+      const currentRows = await db
+        .select()
+        .from(whatsappConversations)
+        .where(eq(whatsappConversations.wa_phone, input.waPhone))
+        .limit(1);
+      const current = currentRows[0];
+      if (!current) {
+        throw new Error("Failed to resolve WhatsApp conversation after upsert.");
+      }
+
+      // Keep explicitly closed threads closed so Smart Human Takeover / AI pause persists.
+      const nextStatus: WhatsappConversationStatus = current.status;
+
+      await db
+        .update(whatsappConversations)
+        .set({
+          customer_name: input.customerName || current.customer_name,
+          ctwa_clid: input.ctwaClid || current.ctwa_clid,
+          ad_id: input.adId || current.ad_id,
+          headline: input.headline || current.headline,
           last_message_at: input.lastMessageAt,
-          status: "open",
+          status: nextStatus,
+        })
+        .where(eq(whatsappConversations.id, current.id));
+
+      const updatedRows = await db
+        .select()
+        .from(whatsappConversations)
+        .where(eq(whatsappConversations.id, current.id))
+        .limit(1);
+      return updatedRows[0] ?? current;
+    });
+  },
+
+  async insertMessageIdempotent(input) {
+    return withWhatsAppSchemaHealing(async () => {
+      const existingRows = await db
+        .select()
+        .from(whatsappMessages)
+        .where(eq(whatsappMessages.wa_message_id, input.waMessageId))
+        .limit(1);
+
+      if (existingRows[0]) {
+        return { inserted: false, message: existingRows[0] };
+      }
+
+      const senderType: WhatsappSenderType =
+        input.senderType ??
+        (input.direction === "inbound" ? "customer" : "human");
+
+      try {
+        const [insertRes] = await db.insert(whatsappMessages).values({
+          conversation_id: input.conversationId,
+          wa_message_id: input.waMessageId,
+          direction: input.direction,
+          sender_type: senderType,
+          body: input.body,
+          created_at: input.createdAt,
         });
 
-        const insertedId = Number(insertRes.insertId);
+        if (input.direction === "outbound") {
+          await db
+            .update(whatsappConversations)
+            .set({ last_message_at: input.createdAt })
+            .where(eq(whatsappConversations.id, input.conversationId));
+        }
+
+        const createdId = Number(insertRes.insertId);
         const createdRows = await db
           .select()
-          .from(whatsappConversations)
-          .where(eq(whatsappConversations.id, insertedId))
+          .from(whatsappMessages)
+          .where(eq(whatsappMessages.id, createdId))
           .limit(1);
+
         if (createdRows[0]) {
-          return createdRows[0];
+          return { inserted: true, message: createdRows[0] };
         }
       } catch (error) {
         if (!isMysqlDuplicateError(error)) {
           throw error;
         }
       }
-    }
 
-    const currentRows = await db
-      .select()
-      .from(whatsappConversations)
-      .where(eq(whatsappConversations.wa_phone, input.waPhone))
-      .limit(1);
-    const current = currentRows[0];
-    if (!current) {
-      throw new Error("Failed to resolve WhatsApp conversation after upsert.");
-    }
-
-    // Keep explicitly closed threads closed so Smart Human Takeover / AI pause persists.
-    const nextStatus: WhatsappConversationStatus = current.status;
-
-    await db
-      .update(whatsappConversations)
-      .set({
-        customer_name: input.customerName || current.customer_name,
-        ctwa_clid: input.ctwaClid || current.ctwa_clid,
-        ad_id: input.adId || current.ad_id,
-        headline: input.headline || current.headline,
-        last_message_at: input.lastMessageAt,
-        status: nextStatus,
-      })
-      .where(eq(whatsappConversations.id, current.id));
-
-    const updatedRows = await db
-      .select()
-      .from(whatsappConversations)
-      .where(eq(whatsappConversations.id, current.id))
-      .limit(1);
-    return updatedRows[0] ?? current;
-  },
-
-  async insertMessageIdempotent(input) {
-    const existingRows = await db
-      .select()
-      .from(whatsappMessages)
-      .where(eq(whatsappMessages.wa_message_id, input.waMessageId))
-      .limit(1);
-
-    if (existingRows[0]) {
-      return { inserted: false, message: existingRows[0] };
-    }
-
-    const senderType: WhatsappSenderType =
-      input.senderType ??
-      (input.direction === "inbound" ? "customer" : "human");
-
-    try {
-      const [insertRes] = await db.insert(whatsappMessages).values({
-        conversation_id: input.conversationId,
-        wa_message_id: input.waMessageId,
-        direction: input.direction,
-        sender_type: senderType,
-        body: input.body,
-        created_at: input.createdAt,
-      });
-
-      if (input.direction === "outbound") {
-        await db
-          .update(whatsappConversations)
-          .set({ last_message_at: input.createdAt })
-          .where(eq(whatsappConversations.id, input.conversationId));
-      }
-
-      const createdId = Number(insertRes.insertId);
-      const createdRows = await db
+      const fallbackRows = await db
         .select()
         .from(whatsappMessages)
-        .where(eq(whatsappMessages.id, createdId))
+        .where(eq(whatsappMessages.wa_message_id, input.waMessageId))
         .limit(1);
-
-      if (createdRows[0]) {
-        return { inserted: true, message: createdRows[0] };
+      if (!fallbackRows[0]) {
+        throw new Error(
+          "Failed to resolve WhatsApp message after duplicate guard.",
+        );
       }
-    } catch (error) {
-      if (!isMysqlDuplicateError(error)) {
-        throw error;
-      }
-    }
-
-    const fallbackRows = await db
-      .select()
-      .from(whatsappMessages)
-      .where(eq(whatsappMessages.wa_message_id, input.waMessageId))
-      .limit(1);
-    if (!fallbackRows[0]) {
-      throw new Error("Failed to resolve WhatsApp message after duplicate guard.");
-    }
-    return { inserted: false, message: fallbackRows[0] };
+      return { inserted: false, message: fallbackRows[0] };
+    });
   },
 
   async getRecentMessages(conversationId, limit) {
-    const rows = await db
-      .select({
-        direction: whatsappMessages.direction,
-        body: whatsappMessages.body,
-        createdAt: whatsappMessages.created_at,
-      })
-      .from(whatsappMessages)
-      .where(eq(whatsappMessages.conversation_id, conversationId))
-      .orderBy(desc(whatsappMessages.id))
-      .limit(limit);
+    return withWhatsAppSchemaHealing(async () => {
+      const rows = await db
+        .select({
+          direction: whatsappMessages.direction,
+          body: whatsappMessages.body,
+          createdAt: whatsappMessages.created_at,
+        })
+        .from(whatsappMessages)
+        .where(eq(whatsappMessages.conversation_id, conversationId))
+        .orderBy(desc(whatsappMessages.id))
+        .limit(limit);
 
-    return rows.reverse();
+      return rows.reverse();
+    });
   },
 
   async listActiveProducts() {
@@ -255,45 +264,50 @@ const drizzleWhatsAppStore: WhatsAppStore = {
   },
 
   async claimAutoOrderForConversation(conversationId, orderId, customerName) {
-    const updatePayload: Partial<typeof whatsappConversations.$inferInsert> = {
-      auto_order_id: orderId,
-      status: "ordered",
-    };
-    if (customerName && customerName.trim().length >= 2) {
-      updatePayload.customer_name = customerName.trim();
-    }
+    return withWhatsAppSchemaHealing(async () => {
+      const updatePayload: Partial<typeof whatsappConversations.$inferInsert> =
+        {
+          auto_order_id: orderId,
+          status: "ordered",
+        };
+      if (customerName && customerName.trim().length >= 2) {
+        updatePayload.customer_name = customerName.trim();
+      }
 
-    const [res] = await db
-      .update(whatsappConversations)
-      .set(updatePayload)
-      .where(
-        and(
-          eq(whatsappConversations.id, conversationId),
-          isNull(whatsappConversations.auto_order_id),
-        ),
-      );
+      const [res] = await db
+        .update(whatsappConversations)
+        .set(updatePayload)
+        .where(
+          and(
+            eq(whatsappConversations.id, conversationId),
+            isNull(whatsappConversations.auto_order_id),
+          ),
+        );
 
-    return res.affectedRows > 0;
+      return res.affectedRows > 0;
+    });
   },
 
   async hasRecentHumanReply(conversationId, since) {
-    const rows = await db
-      .select({ id: whatsappMessages.id })
-      .from(whatsappMessages)
-      .where(
-        and(
-          eq(whatsappMessages.conversation_id, conversationId),
-          eq(whatsappMessages.direction, "outbound"),
-          or(
-            isNull(whatsappMessages.sender_type),
-            ne(whatsappMessages.sender_type, "ai"),
+    return withWhatsAppSchemaHealing(async () => {
+      const rows = await db
+        .select({ id: whatsappMessages.id })
+        .from(whatsappMessages)
+        .where(
+          and(
+            eq(whatsappMessages.conversation_id, conversationId),
+            eq(whatsappMessages.direction, "outbound"),
+            or(
+              isNull(whatsappMessages.sender_type),
+              ne(whatsappMessages.sender_type, "ai"),
+            ),
+            gte(whatsappMessages.created_at, since),
           ),
-          gte(whatsappMessages.created_at, since),
-        ),
-      )
-      .limit(1);
+        )
+        .limit(1);
 
-    return rows.length > 0;
+      return rows.length > 0;
+    });
   },
 
   async getOrderNumberById(orderId) {
@@ -609,233 +623,237 @@ export async function listInboxConversations(params?: {
   q?: string;
   limit?: number;
 }): Promise<InboxConversationSummary[]> {
-  const conditions = [];
-  const normalizedStatus = params?.status?.trim().toLowerCase();
+  return withWhatsAppSchemaHealing(async () => {
+    const conditions = [];
+    const normalizedStatus = params?.status?.trim().toLowerCase();
 
-  if (
-    normalizedStatus &&
-    normalizedStatus !== "all" &&
-    (WHATSAPP_CONVERSATION_STATUS_VALUES as readonly string[]).includes(
-      normalizedStatus,
-    )
-  ) {
-    conditions.push(
-      eq(
-        whatsappConversations.status,
-        normalizedStatus as WhatsappConversationStatus,
-      ),
-    );
-  }
+    if (
+      normalizedStatus &&
+      normalizedStatus !== "all" &&
+      (WHATSAPP_CONVERSATION_STATUS_VALUES as readonly string[]).includes(
+        normalizedStatus,
+      )
+    ) {
+      conditions.push(
+        eq(
+          whatsappConversations.status,
+          normalizedStatus as WhatsappConversationStatus,
+        ),
+      );
+    }
 
-  const q = params?.q?.trim();
-  if (q) {
-    const pattern = `%${q}%`;
-    conditions.push(
-      or(
-        like(whatsappConversations.wa_phone, pattern),
-        like(whatsappConversations.customer_name, pattern),
-        like(whatsappConversations.ad_id, pattern),
-        like(whatsappConversations.headline, pattern),
-      ),
-    );
-  }
+    const q = params?.q?.trim();
+    if (q) {
+      const pattern = `%${q}%`;
+      conditions.push(
+        or(
+          like(whatsappConversations.wa_phone, pattern),
+          like(whatsappConversations.customer_name, pattern),
+          like(whatsappConversations.ad_id, pattern),
+          like(whatsappConversations.headline, pattern),
+        ),
+      );
+    }
 
-  const limit = Math.min(Math.max(params?.limit ?? 100, 1), 250);
+    const limit = Math.min(Math.max(params?.limit ?? 100, 1), 250);
 
-  const convRows = await db
-    .select({
-      id: whatsappConversations.id,
-      wa_phone: whatsappConversations.wa_phone,
-      customer_name: whatsappConversations.customer_name,
-      ctwa_clid: whatsappConversations.ctwa_clid,
-      ad_id: whatsappConversations.ad_id,
-      headline: whatsappConversations.headline,
-      last_message_at: whatsappConversations.last_message_at,
-      auto_order_id: whatsappConversations.auto_order_id,
-      auto_order_number: orders.order_number,
-      auto_order_status: orders.status,
-      status: whatsappConversations.status,
-      created_at: whatsappConversations.created_at,
-    })
-    .from(whatsappConversations)
-    .leftJoin(orders, eq(whatsappConversations.auto_order_id, orders.id))
-    .where(conditions.length > 0 ? and(...conditions) : undefined)
-    .orderBy(desc(whatsappConversations.last_message_at))
-    .limit(limit);
+    const convRows = await db
+      .select({
+        id: whatsappConversations.id,
+        wa_phone: whatsappConversations.wa_phone,
+        customer_name: whatsappConversations.customer_name,
+        ctwa_clid: whatsappConversations.ctwa_clid,
+        ad_id: whatsappConversations.ad_id,
+        headline: whatsappConversations.headline,
+        last_message_at: whatsappConversations.last_message_at,
+        auto_order_id: whatsappConversations.auto_order_id,
+        auto_order_number: orders.order_number,
+        auto_order_status: orders.status,
+        status: whatsappConversations.status,
+        created_at: whatsappConversations.created_at,
+      })
+      .from(whatsappConversations)
+      .leftJoin(orders, eq(whatsappConversations.auto_order_id, orders.id))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(desc(whatsappConversations.last_message_at))
+      .limit(limit);
 
-  if (convRows.length === 0) {
-    return [];
-  }
+    if (convRows.length === 0) {
+      return [];
+    }
 
-  const latestMap = new Map<
-    number,
-    { body: string; direction: WhatsappMessageDirection; count: number }
-  >();
+    const latestMap = new Map<
+      number,
+      { body: string; direction: WhatsappMessageDirection; count: number }
+    >();
 
-  const convIds = convRows.map((c) => c.id);
-  const countRows = await db
-    .select({
-      conversation_id: whatsappMessages.conversation_id,
-      total: sql<number>`count(*)`,
-      max_id: sql<number>`max(${whatsappMessages.id})`,
-    })
-    .from(whatsappMessages)
-    .where(
-      sql`${whatsappMessages.conversation_id} IN (${sql.join(
-        convIds.map((id) => sql`${id}`),
-        sql`, `,
-      )})`,
-    )
-    .groupBy(whatsappMessages.conversation_id);
-
-  const maxIds = countRows
-    .map((r) => Number(r.max_id))
-    .filter((id) => Number.isFinite(id) && id > 0);
-
-  const latestMsgs =
-    maxIds.length > 0
-      ? await db
-          .select({
-            id: whatsappMessages.id,
-            conversation_id: whatsappMessages.conversation_id,
-            body: whatsappMessages.body,
-            direction: whatsappMessages.direction,
-          })
-          .from(whatsappMessages)
-          .where(
-            sql`${whatsappMessages.id} IN (${sql.join(
-              maxIds.map((id) => sql`${id}`),
-              sql`, `,
-            )})`,
-          )
-      : [];
-
-  const msgById = new Map(latestMsgs.map((m) => [m.id, m]));
-  for (const row of countRows) {
-    const latest = msgById.get(Number(row.max_id));
-    latestMap.set(row.conversation_id, {
-      body: latest?.body ?? "",
-      direction: latest?.direction ?? "inbound",
-      count: Number(row.total ?? 0),
-    });
-  }
-
-  const thirtyMinutesAgo = new Date(Date.now() - HUMAN_TAKEOVER_WINDOW_MS);
-  const recentHumanRows = await db
-    .selectDistinct({ conversation_id: whatsappMessages.conversation_id })
-    .from(whatsappMessages)
-    .where(
-      and(
+    const convIds = convRows.map((c) => c.id);
+    const countRows = await db
+      .select({
+        conversation_id: whatsappMessages.conversation_id,
+        total: sql<number>`count(*)`,
+        max_id: sql<number>`max(${whatsappMessages.id})`,
+      })
+      .from(whatsappMessages)
+      .where(
         sql`${whatsappMessages.conversation_id} IN (${sql.join(
           convIds.map((id) => sql`${id}`),
           sql`, `,
         )})`,
-        eq(whatsappMessages.direction, "outbound"),
-        or(
-          isNull(whatsappMessages.sender_type),
-          ne(whatsappMessages.sender_type, "ai"),
-        ),
-        gte(whatsappMessages.created_at, thirtyMinutesAgo),
-      ),
-    );
-  const recentHumanSet = new Set(
-    recentHumanRows.map((r) => r.conversation_id),
-  );
+      )
+      .groupBy(whatsappMessages.conversation_id);
 
-  return convRows.map((row) => {
-    const stats = latestMap.get(row.id);
-    return {
-      id: row.id,
-      wa_phone: row.wa_phone,
-      customer_name: row.customer_name,
-      ctwa_clid: row.ctwa_clid,
-      ad_id: row.ad_id,
-      headline: row.headline,
-      last_message_at: row.last_message_at.toISOString(),
-      auto_order_id: row.auto_order_id,
-      auto_order_number: row.auto_order_number ?? null,
-      auto_order_status: row.auto_order_status ?? null,
-      status: row.status,
-      created_at: row.created_at.toISOString(),
-      last_message_body: stats?.body ?? null,
-      last_message_direction: stats?.direction ?? null,
-      message_count: stats?.count ?? 0,
-      human_takeover_active:
-        row.status === "closed" || recentHumanSet.has(row.id),
-    };
+    const maxIds = countRows
+      .map((r) => Number(r.max_id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+
+    const latestMsgs =
+      maxIds.length > 0
+        ? await db
+            .select({
+              id: whatsappMessages.id,
+              conversation_id: whatsappMessages.conversation_id,
+              body: whatsappMessages.body,
+              direction: whatsappMessages.direction,
+            })
+            .from(whatsappMessages)
+            .where(
+              sql`${whatsappMessages.id} IN (${sql.join(
+                maxIds.map((id) => sql`${id}`),
+                sql`, `,
+              )})`,
+            )
+        : [];
+
+    const msgById = new Map(latestMsgs.map((m) => [m.id, m]));
+    for (const row of countRows) {
+      const latest = msgById.get(Number(row.max_id));
+      latestMap.set(row.conversation_id, {
+        body: latest?.body ?? "",
+        direction: latest?.direction ?? "inbound",
+        count: Number(row.total ?? 0),
+      });
+    }
+
+    const thirtyMinutesAgo = new Date(Date.now() - HUMAN_TAKEOVER_WINDOW_MS);
+    const recentHumanRows = await db
+      .selectDistinct({ conversation_id: whatsappMessages.conversation_id })
+      .from(whatsappMessages)
+      .where(
+        and(
+          sql`${whatsappMessages.conversation_id} IN (${sql.join(
+            convIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})`,
+          eq(whatsappMessages.direction, "outbound"),
+          or(
+            isNull(whatsappMessages.sender_type),
+            ne(whatsappMessages.sender_type, "ai"),
+          ),
+          gte(whatsappMessages.created_at, thirtyMinutesAgo),
+        ),
+      );
+    const recentHumanSet = new Set(
+      recentHumanRows.map((r) => r.conversation_id),
+    );
+
+    return convRows.map((row) => {
+      const stats = latestMap.get(row.id);
+      return {
+        id: row.id,
+        wa_phone: row.wa_phone,
+        customer_name: row.customer_name,
+        ctwa_clid: row.ctwa_clid,
+        ad_id: row.ad_id,
+        headline: row.headline,
+        last_message_at: row.last_message_at.toISOString(),
+        auto_order_id: row.auto_order_id,
+        auto_order_number: row.auto_order_number ?? null,
+        auto_order_status: row.auto_order_status ?? null,
+        status: row.status,
+        created_at: row.created_at.toISOString(),
+        last_message_body: stats?.body ?? null,
+        last_message_direction: stats?.direction ?? null,
+        message_count: stats?.count ?? 0,
+        human_takeover_active:
+          row.status === "closed" || recentHumanSet.has(row.id),
+      };
+    });
   });
 }
 
 export async function getInboxConversationDetail(
   conversationId: number,
 ): Promise<InboxConversationDetail | null> {
-  const convRows = await db
-    .select({
-      id: whatsappConversations.id,
-      wa_phone: whatsappConversations.wa_phone,
-      customer_name: whatsappConversations.customer_name,
-      ctwa_clid: whatsappConversations.ctwa_clid,
-      ad_id: whatsappConversations.ad_id,
-      headline: whatsappConversations.headline,
-      last_message_at: whatsappConversations.last_message_at,
-      auto_order_id: whatsappConversations.auto_order_id,
-      auto_order_number: orders.order_number,
-      auto_order_status: orders.status,
-      status: whatsappConversations.status,
-      created_at: whatsappConversations.created_at,
-    })
-    .from(whatsappConversations)
-    .leftJoin(orders, eq(whatsappConversations.auto_order_id, orders.id))
-    .where(eq(whatsappConversations.id, conversationId))
-    .limit(1);
+  return withWhatsAppSchemaHealing(async () => {
+    const convRows = await db
+      .select({
+        id: whatsappConversations.id,
+        wa_phone: whatsappConversations.wa_phone,
+        customer_name: whatsappConversations.customer_name,
+        ctwa_clid: whatsappConversations.ctwa_clid,
+        ad_id: whatsappConversations.ad_id,
+        headline: whatsappConversations.headline,
+        last_message_at: whatsappConversations.last_message_at,
+        auto_order_id: whatsappConversations.auto_order_id,
+        auto_order_number: orders.order_number,
+        auto_order_status: orders.status,
+        status: whatsappConversations.status,
+        created_at: whatsappConversations.created_at,
+      })
+      .from(whatsappConversations)
+      .leftJoin(orders, eq(whatsappConversations.auto_order_id, orders.id))
+      .where(eq(whatsappConversations.id, conversationId))
+      .limit(1);
 
-  const conv = convRows[0];
-  if (!conv) return null;
+    const conv = convRows[0];
+    if (!conv) return null;
 
-  const msgs = await db
-    .select()
-    .from(whatsappMessages)
-    .where(eq(whatsappMessages.conversation_id, conversationId))
-    .orderBy(asc(whatsappMessages.id));
+    const msgs = await db
+      .select()
+      .from(whatsappMessages)
+      .where(eq(whatsappMessages.conversation_id, conversationId))
+      .orderBy(asc(whatsappMessages.id));
 
-  const lastMsg = msgs[msgs.length - 1];
-  const cutoffMs = Date.now() - HUMAN_TAKEOVER_WINDOW_MS;
-  const hasRecentHuman = msgs.some(
-    (m) =>
-      m.direction === "outbound" &&
-      m.sender_type !== "ai" &&
-      m.created_at.getTime() >= cutoffMs,
-  );
+    const lastMsg = msgs[msgs.length - 1];
+    const cutoffMs = Date.now() - HUMAN_TAKEOVER_WINDOW_MS;
+    const hasRecentHuman = msgs.some(
+      (m) =>
+        m.direction === "outbound" &&
+        m.sender_type !== "ai" &&
+        m.created_at.getTime() >= cutoffMs,
+    );
 
-  return {
-    conversation: {
-      id: conv.id,
-      wa_phone: conv.wa_phone,
-      customer_name: conv.customer_name,
-      ctwa_clid: conv.ctwa_clid,
-      ad_id: conv.ad_id,
-      headline: conv.headline,
-      last_message_at: conv.last_message_at.toISOString(),
-      auto_order_id: conv.auto_order_id,
-      auto_order_number: conv.auto_order_number ?? null,
-      auto_order_status: conv.auto_order_status ?? null,
-      status: conv.status,
-      created_at: conv.created_at.toISOString(),
-      last_message_body: lastMsg?.body ?? null,
-      last_message_direction: lastMsg?.direction ?? null,
-      message_count: msgs.length,
-      human_takeover_active: conv.status === "closed" || hasRecentHuman,
-    },
-    messages: msgs.map((m) => ({
-      id: m.id,
-      conversation_id: m.conversation_id,
-      wa_message_id: m.wa_message_id,
-      direction: m.direction,
-      sender_type: m.sender_type ?? null,
-      body: m.body,
-      created_at: m.created_at.toISOString(),
-    })),
-  };
+    return {
+      conversation: {
+        id: conv.id,
+        wa_phone: conv.wa_phone,
+        customer_name: conv.customer_name,
+        ctwa_clid: conv.ctwa_clid,
+        ad_id: conv.ad_id,
+        headline: conv.headline,
+        last_message_at: conv.last_message_at.toISOString(),
+        auto_order_id: conv.auto_order_id,
+        auto_order_number: conv.auto_order_number ?? null,
+        auto_order_status: conv.auto_order_status ?? null,
+        status: conv.status,
+        created_at: conv.created_at.toISOString(),
+        last_message_body: lastMsg?.body ?? null,
+        last_message_direction: lastMsg?.direction ?? null,
+        message_count: msgs.length,
+        human_takeover_active: conv.status === "closed" || hasRecentHuman,
+      },
+      messages: msgs.map((m) => ({
+        id: m.id,
+        conversation_id: m.conversation_id,
+        wa_message_id: m.wa_message_id,
+        direction: m.direction,
+        sender_type: m.sender_type ?? null,
+        body: m.body,
+        created_at: m.created_at.toISOString(),
+      })),
+    };
+  });
 }
 
 export async function recordOutboundWhatsAppMessage(params: {
@@ -844,31 +862,33 @@ export async function recordOutboundWhatsAppMessage(params: {
   body: string;
   senderType?: "human" | "ai";
 }): Promise<InboxMessageItem> {
-  const now = new Date();
-  const senderType = params.senderType ?? "human";
-  const [res] = await db.insert(whatsappMessages).values({
-    conversation_id: params.conversationId,
-    wa_message_id: params.waMessageId,
-    direction: "outbound",
-    sender_type: senderType,
-    body: params.body,
-    created_at: now,
+  return withWhatsAppSchemaHealing(async () => {
+    const now = new Date();
+    const senderType = params.senderType ?? "human";
+    const [res] = await db.insert(whatsappMessages).values({
+      conversation_id: params.conversationId,
+      wa_message_id: params.waMessageId,
+      direction: "outbound",
+      sender_type: senderType,
+      body: params.body,
+      created_at: now,
+    });
+
+    await db
+      .update(whatsappConversations)
+      .set({ last_message_at: now })
+      .where(eq(whatsappConversations.id, params.conversationId));
+
+    return {
+      id: Number(res.insertId),
+      conversation_id: params.conversationId,
+      wa_message_id: params.waMessageId,
+      direction: "outbound",
+      sender_type: senderType,
+      body: params.body,
+      created_at: now.toISOString(),
+    };
   });
-
-  await db
-    .update(whatsappConversations)
-    .set({ last_message_at: now })
-    .where(eq(whatsappConversations.id, params.conversationId));
-
-  return {
-    id: Number(res.insertId),
-    conversation_id: params.conversationId,
-    wa_message_id: params.waMessageId,
-    direction: "outbound",
-    sender_type: senderType,
-    body: params.body,
-    created_at: now.toISOString(),
-  };
 }
 
 export async function updateWhatsAppConversation(
@@ -879,9 +899,11 @@ export async function updateWhatsAppConversation(
     customer_name?: string | null;
   },
 ): Promise<boolean> {
-  const [res] = await db
-    .update(whatsappConversations)
-    .set(updates)
-    .where(eq(whatsappConversations.id, conversationId));
-  return res.affectedRows > 0;
+  return withWhatsAppSchemaHealing(async () => {
+    const [res] = await db
+      .update(whatsappConversations)
+      .set(updates)
+      .where(eq(whatsappConversations.id, conversationId));
+    return res.affectedRows > 0;
+  });
 }
