@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { ORDER_STATUS_VALUES } from "@/db/schema";
+import {
+  ORDER_STATUS_VALUES,
+  WHATSAPP_CONVERSATION_STATUS_VALUES,
+} from "@/db/schema";
 
 const BANGLA_TO_ASCII: Record<string, string> = {
   "০": "0",
@@ -51,6 +54,19 @@ export function toMetaBdPhone(normalizedLocalPhone: string): string {
     return digits.startsWith("880") ? digits : `88${digits}`;
   }
   return `88${cleaned}`;
+}
+
+/**
+ * Normalizes a WhatsApp Cloud API sender/recipient ID to `8801XXXXXXXXX` for BD mobile numbers,
+ * or stripped digits for non-BD numbers. Returns null if empty.
+ */
+export function normalizeWaPhone(rawPhone: string): string | null {
+  const bdLocal = normalizeBdPhone(rawPhone);
+  if (bdLocal) {
+    return `88${bdLocal}`;
+  }
+  const digits = normalizeAsciiDigits(rawPhone).replace(/\D/g, "");
+  return digits.length >= 8 && digits.length <= 20 ? digits : null;
 }
 
 const nullableTrimmedString = (maxLen: number) =>
@@ -231,3 +247,21 @@ export const changeAdminPasswordSchema = z.object({
     .min(8, "New password must be at least 8 characters.")
     .max(128),
 });
+
+export const whatsappReplySchema = z.object({
+  body: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty.")
+    .max(4096, "Message cannot exceed 4096 characters."),
+});
+
+export const whatsappConversationPatchSchema = z
+  .object({
+    status: z.enum(WHATSAPP_CONVERSATION_STATUS_VALUES).optional(),
+    auto_order_id: z.coerce.number().int().positive().nullable().optional(),
+    customer_name: nullableTrimmedString(160),
+  })
+  .refine((data) => Object.keys(data).length > 0, {
+    message: "At least one update field is required.",
+  });

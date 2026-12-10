@@ -314,7 +314,11 @@ export async function createCodOrder(
 
 export async function createAdminOrder(
   input: CreateAdminOrderInput,
-  meta: { adminId: number },
+  meta: {
+    adminId: number | null;
+    idempotencyKey?: string;
+    historyNote?: string;
+  },
   store: OrdersStore = drizzleOrdersStore,
 ): Promise<CreateOrderResult> {
   const normalizedPhone = normalizeBdPhone(input.phone);
@@ -323,6 +327,30 @@ export async function createAdminOrder(
       "Enter a valid 11-digit Bangladeshi mobile number (013–019).",
       400,
     );
+  }
+
+  const idempotencyKey =
+    meta.idempotencyKey?.trim() || `adm_${crypto.randomUUID()}`;
+
+  if (meta.idempotencyKey) {
+    const existingOrder = await store.findByIdempotencyKey(idempotencyKey);
+    if (existingOrder) {
+      return {
+        orderId: existingOrder.id,
+        orderNumber: existingOrder.order_number,
+        totalAmount: existingOrder.total_amount,
+        eventId: existingOrder.event_id,
+        currency: "BDT",
+        deduplicated: true,
+        outboxId: null,
+        orderSource: existingOrder.order_source,
+        productName: existingOrder.product_name,
+        quantity: existingOrder.quantity,
+        customerName: existingOrder.customer_name,
+        phone: existingOrder.phone,
+        fullAddress: existingOrder.full_address,
+      };
+    }
   }
 
   const product = await store.findActiveProductBySlug(input.product_slug);
@@ -337,12 +365,14 @@ export async function createAdminOrder(
     0,
     unitPrice * input.quantity + deliveryCharge - discountAmount,
   );
-  const idempotencyKey = `adm_${crypto.randomUUID()}`;
   const isCancelled = input.status === "cancelled";
   const hasCtwaClid = Boolean(input.ctwa_clid && input.ctwa_clid.trim().length > 0);
 
   const historyParts = [
-    `Admin created ${input.order_source} order`,
+    meta.historyNote ??
+      (meta.adminId !== null
+        ? `Admin created ${input.order_source} order`
+        : `Auto-created ${input.order_source} order`),
     discountAmount > 0 ? `Discount: ৳${discountAmount}` : null,
     input.note ? `Note: ${input.note}` : null,
   ].filter(Boolean);

@@ -65,6 +65,11 @@ META_PIXEL_ID=your-meta-pixel-id
 META_CAPI_ACCESS_TOKEN=your-meta-system-user-access-token
 META_TEST_EVENT_CODE=
 CRON_SECRET=your-cron-bearer-secret
+META_APP_SECRET=your-meta-app-secret-for-webhook-hmac
+WHATSAPP_VERIFY_TOKEN=your-whatsapp-webhook-verify-token
+WHATSAPP_ACCESS_TOKEN=your-whatsapp-cloud-api-access-token
+WHATSAPP_PHONE_NUMBER_ID=your-whatsapp-phone-number-id
+GEMINI_API_KEY=your-gemini-api-key-for-chat-order-detection
 ```
 
 > **Note:** On Hostinger production runtime, MySQL runs on `localhost:3306`. When running `npm run db:push` or `npm run db:seed` from your local workstation, use Hostinger's Remote MySQL hostname/IP in `.env.local`.
@@ -118,4 +123,5 @@ Ensure `#ayat-order-form` contains inputs named:
 | `/api/orders` | `POST`, `OPTIONS` | Public + CORS | Authoritative server-priced COD order creation |
 | `/api/health` | `GET`, `OPTIONS` | Public + CORS | MySQL health probe |
 | `/api/cron/retry-meta` | `GET`, `POST`, `OPTIONS` | `CRON_SECRET` Bearer | Retries pending/failed Meta CAPI outbox events |
-| `/api/admin/*` | `GET`, `POST`, `PATCH` | HTTP-only JWT | Admin orders, CSV export, products, settings |
+| `/api/webhooks/whatsapp` | `GET`, `POST` | Meta `WHATSAPP_VERIFY_TOKEN` / `X-Hub-Signature-256` | Receives WhatsApp Cloud API messages, captures `ctwa_clid`, and runs AI order detection |
+| `/api/admin/*` | `GET`, `POST`, `PATCH` | HTTP-only JWT | Admin orders, WhatsApp inbox/replies, CSV export, products, settings |

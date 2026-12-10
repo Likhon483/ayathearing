@@ -63,3 +63,16 @@ export function getStoreUrl(): string {
     "https://ayathearingcare.com"
   );
 }
+
+export function getWhatsAppConfig() {
+  return {
+    metaAppSecret: stripWrappingQuotes(process.env.META_APP_SECRET),
+    verifyToken: stripWrappingQuotes(process.env.WHATSAPP_VERIFY_TOKEN),
+    accessToken: stripWrappingQuotes(process.env.WHATSAPP_ACCESS_TOKEN),
+    phoneNumberId: stripWrappingQuotes(process.env.WHATSAPP_PHONE_NUMBER_ID),
+  };
+}
+
+export function getGeminiApiKey(): string {
+  return stripWrappingQuotes(process.env.GEMINI_API_KEY);
+}

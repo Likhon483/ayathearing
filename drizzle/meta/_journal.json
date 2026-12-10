@@ -15,6 +15,13 @@
       "when": 1796888774161,
       "tag": "0001_foamy_gravity",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796896212188,
+      "tag": "0002_slimy_shinko_yamashiro",
+      "breakpoints": true
     }
   ]
 }

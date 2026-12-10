@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronUp, MessageCircle, X } from "lucide-react";
 import { formatBdtEnglish } from "@/lib/format";
 
@@ -13,16 +13,29 @@ export interface AdminProductOption {
   max_qty: number;
 }
 
+export interface WhatsappOrderPrefill {
+  customerName?: string;
+  phone?: string;
+  fullAddress?: string;
+  note?: string;
+  ctwaClid?: string;
+  adId?: string;
+  utmSource?: string;
+  utmMedium?: string;
+}
+
 interface WhatsappOrderModalProps {
   open: boolean;
   products: AdminProductOption[];
+  prefill?: WhatsappOrderPrefill | null;
   onClose: () => void;
-  onCreated: (orderNumber: string) => Promise<void> | void;
+  onCreated: (orderNumber: string, orderId?: number) => Promise<void> | void;
 }
 
 export function WhatsappOrderModal({
   open,
   products,
+  prefill,
   onClose,
   onCreated,
 }: WhatsappOrderModalProps) {
@@ -54,6 +67,23 @@ export function WhatsappOrderModal({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !prefill) return;
+    if (prefill.customerName !== undefined) setCustomerName(prefill.customerName);
+    if (prefill.phone !== undefined) setPhone(prefill.phone);
+    if (prefill.fullAddress !== undefined) setFullAddress(prefill.fullAddress);
+    if (prefill.note !== undefined) setNote(prefill.note);
+    if (prefill.ctwaClid !== undefined) setCtwaClid(prefill.ctwaClid);
+    if (prefill.adId !== undefined) setAdId(prefill.adId);
+    if (prefill.utmSource !== undefined) setUtmSource(prefill.utmSource);
+    if (prefill.utmMedium !== undefined) setUtmMedium(prefill.utmMedium);
+    if (prefill.ctwaClid || prefill.adId) {
+      setShowAttribution(true);
+    }
+    setOrderSource("whatsapp");
+    setError(null);
+  }, [open, prefill]);
 
   if (!open) return null;
 
@@ -134,6 +164,7 @@ export function WhatsappOrderModal({
 
       const data = (await res.json()) as {
         ok?: boolean;
+        order_id?: number;
         order_number?: string;
         error?: string;
       };
@@ -145,8 +176,9 @@ export function WhatsappOrderModal({
       }
 
       const createdNumber = data.order_number;
+      const createdOrderId = data.order_id;
       resetForm();
-      await onCreated(createdNumber);
+      await onCreated(createdNumber, createdOrderId);
       onClose();
     } catch {
       setError("Network error while creating order.");

@@ -7,6 +7,7 @@ import {
   ClipboardList,
   ExternalLink,
   LogOut,
+  MessageSquare,
   Package,
   Settings,
   ShieldCheck,
@@ -25,6 +26,7 @@ interface AdminShellProps {
 
 const NAV_ITEMS = [
   { href: "/admin", label: "Orders", icon: ClipboardList },
+  { href: "/admin/inbox", label: "Inbox", icon: MessageSquare },
   { href: "/admin/products", label: "Products", icon: Package },
   { href: "/admin/settings", label: "Settings", icon: Settings },
 ] as const;

@@ -30,6 +30,23 @@ export const META_OUTBOX_STATUS_VALUES = ["pending", "sent", "failed"] as const;
 
 export type MetaOutboxStatus = (typeof META_OUTBOX_STATUS_VALUES)[number];
 
+export const WHATSAPP_CONVERSATION_STATUS_VALUES = [
+  "open",
+  "ordered",
+  "closed",
+] as const;
+
+export type WhatsappConversationStatus =
+  (typeof WHATSAPP_CONVERSATION_STATUS_VALUES)[number];
+
+export const WHATSAPP_MESSAGE_DIRECTION_VALUES = [
+  "inbound",
+  "outbound",
+] as const;
+
+export type WhatsappMessageDirection =
+  (typeof WHATSAPP_MESSAGE_DIRECTION_VALUES)[number];
+
 export const products = mysqlTable(
   "products",
   {
@@ -153,6 +170,49 @@ export const metaEventOutbox = mysqlTable(
   ],
 );
 
+export const whatsappConversations = mysqlTable(
+  "whatsapp_conversations",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    wa_phone: varchar("wa_phone", { length: 20 }).notNull(),
+    customer_name: varchar("customer_name", { length: 160 }),
+    ctwa_clid: varchar("ctwa_clid", { length: 255 }),
+    ad_id: varchar("ad_id", { length: 100 }),
+    headline: varchar("headline", { length: 255 }),
+    last_message_at: timestamp("last_message_at").defaultNow().notNull(),
+    auto_order_id: int("auto_order_id").references(() => orders.id, {
+      onDelete: "set null",
+    }),
+    status: mysqlEnum("status", WHATSAPP_CONVERSATION_STATUS_VALUES)
+      .notNull()
+      .default("open"),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("whatsapp_conversations_wa_phone_uidx").on(table.wa_phone),
+    index("whatsapp_conversations_last_msg_idx").on(table.last_message_at),
+    index("whatsapp_conversations_status_idx").on(table.status),
+  ],
+);
+
+export const whatsappMessages = mysqlTable(
+  "whatsapp_messages",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    conversation_id: int("conversation_id")
+      .notNull()
+      .references(() => whatsappConversations.id, { onDelete: "cascade" }),
+    wa_message_id: varchar("wa_message_id", { length: 128 }).notNull(),
+    direction: mysqlEnum("direction", WHATSAPP_MESSAGE_DIRECTION_VALUES).notNull(),
+    body: text("body").notNull(),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("whatsapp_messages_wa_msg_id_uidx").on(table.wa_message_id),
+    index("whatsapp_messages_conversation_id_idx").on(table.conversation_id),
+  ],
+);
+
 export type ProductRow = typeof products.$inferSelect;
 export type NewProductRow = typeof products.$inferInsert;
 export type OrderRow = typeof orders.$inferSelect;
@@ -160,3 +220,7 @@ export type NewOrderRow = typeof orders.$inferInsert;
 export type OrderStatusHistoryRow = typeof orderStatusHistory.$inferSelect;
 export type AdminUserRow = typeof adminUsers.$inferSelect;
 export type MetaEventOutboxRow = typeof metaEventOutbox.$inferSelect;
+export type WhatsappConversationRow = typeof whatsappConversations.$inferSelect;
+export type NewWhatsappConversationRow = typeof whatsappConversations.$inferInsert;
+export type WhatsappMessageRow = typeof whatsappMessages.$inferSelect;
+export type NewWhatsappMessageRow = typeof whatsappMessages.$inferInsert;
