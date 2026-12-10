@@ -80,16 +80,16 @@ export async function detectConfirmedWhatsAppOrder(
     .join("\n");
 
   const systemPrompt = [
-    "You extract verified Cash-on-Delivery (COD) orders from AYAT Hearing Care Bangladesh WhatsApp chats (Bengali, Banglish, or English).",
+    "You extract verified Cash-on-Delivery (COD) orders from AYAT Hearing Care (AYAT Premium Hearing Aid) WhatsApp chats in Bangla, Banglish, or English.",
     "Return ONLY valid JSON matching this schema:",
     '{"confirmed": boolean, "customer_name": string|null, "phone": string|null, "full_address": string|null, "product_slug": string|null, "quantity": number|null, "note": string|null}',
     "",
-    "Strict rules:",
-    "1. Set confirmed=true ONLY when the customer explicitly agrees/confirms to place or send the order.",
-    "2. customer_name, phone, and full_address MUST all be explicitly stated or confirmed by the customer for the delivery order.",
-    "3. Never invent, guess, or infer a missing address, phone, or name. Do NOT reuse the WhatsApp sender ID unless the customer explicitly typed or confirmed their delivery mobile number in chat (e.g., 01XXXXXXXXX or 'same number').",
-    "4. phone must be a Bangladeshi mobile number (013-019, 11 digits).",
-    "5. Pick product_slug from the catalog below; default to the first product only if the customer is clearly ordering the main hearing device.",
+    "Strict confirmation & completeness rules (Step 5 Gate):",
+    "1. Set confirmed=true ONLY when the customer explicitly confirms placing the order (e.g., 'হ্যাঁ', 'জি', 'হ্যাঁ নিশ্চিত করুন', 'অর্ডার কনফার্ম করুন', 'confirm', 'yes', 'ok', 'ওকে', 'পাঠিয়ে দিন').",
+    "2. If the customer only shared their name, phone, or delivery address without an explicit order confirmation (or before answering 'আপনার অর্ডারটি কি নিশ্চিত করবেন?'), set confirmed=false so the order summary can be shown first.",
+    "3. customer_name (>= 2 chars), phone (valid Bangladeshi 11-digit 013-019), and full_address (including District/Upazila/Area) MUST ALL be explicitly provided by the customer.",
+    "4. NEVER invent, guess, or reuse the WhatsApp sender ID unless the customer explicitly typed or confirmed their active mobile number in chat.",
+    "5. Pick product_slug from the catalog below; default to the first active product when ordering AYAT Premium Hearing Aid.",
     "",
     "Available products:",
     productsCatalog,

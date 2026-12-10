@@ -21,7 +21,12 @@ import {
 } from "../lib/meta/capi";
 import type { OrdersStore } from "../lib/orders";
 import { detectConfirmedWhatsAppOrder } from "../lib/whatsapp/ai-detector";
-import { generateBanglaWhatsAppAutoReply } from "../lib/whatsapp/ai-reply";
+import {
+  generateBanglaWhatsAppAutoReply,
+  OFFICIAL_BRAND_PRODUCT_NAME,
+  OFFICIAL_SUPPORT_PHONE,
+  sanitizeAiBrandOutput,
+} from "../lib/whatsapp/ai-reply";
 import { sendWhatsAppTextMessage } from "../lib/whatsapp/client";
 import {
   processWhatsAppWebhookPost,
@@ -627,8 +632,12 @@ test("Gemini AI Auto-Reply answers customer question in Bangla via Graph API and
   assert.equal(result.autoOrdersCreated.length, 0);
   assert.equal(result.aiRepliesSent.length, 1);
   assert.equal(geminiPrompts.length, 1);
-  assert.ok(geminiPrompts[0]?.includes("J-886"));
-  assert.ok(geminiPrompts[0]?.includes("2490"));
+  assert.ok(geminiPrompts[0]?.includes(OFFICIAL_BRAND_PRODUCT_NAME));
+  assert.ok(!geminiPrompts[0]?.includes("J-886"));
+  assert.ok(geminiPrompts[0]?.includes(OFFICIAL_SUPPORT_PHONE));
+  assert.ok(geminiPrompts[0]?.includes("Replacement Guarantee"));
+  assert.ok(geminiPrompts[0]?.includes("৳৩,৬৯০"));
+  assert.ok(geminiPrompts[0]?.includes("৳২,৪৯০"));
 
   assert.equal(graphCalls.length, 1);
   assert.ok(graphCalls[0]?.url.includes("/9988776655/messages"));
@@ -638,6 +647,8 @@ test("Gemini AI Auto-Reply answers customer question in Bangla via Graph API and
     text: { body: string };
   };
   assert.equal(graphBody.to, "8801812345678");
+  assert.ok(!graphBody.text.body.includes("J-886"));
+  assert.ok(graphBody.text.body.includes(OFFICIAL_BRAND_PRODUCT_NAME));
   assert.ok(graphBody.text.body.includes("২,৪৯০"));
 
   assert.equal(messagesList.length, 2);
@@ -841,4 +852,154 @@ test("Smart Human Takeover pauses AI auto-reply when human replied within 30m or
   assert.equal(res2.aiRepliesSent.length, 0);
   assert.equal(replyCalls, 0);
   assert.ok(messagesList.some((m) => m.wa_message_id === "wamid.in.closed.1"));
+});
+
+test("Master brand protection filter removes legacy model numbers/warranty and gates unconfirmed orders", async () => {
+  const sanitized = sanitizeAiBrandOutput(
+    "আমাদের J-886 ডিভাইসে ৩ মাসের ওয়ারেন্টি আছে। কল করুন ০১৪০২০৩৮৪৯৪ বা 01402-038494।",
+  );
+  assert.ok(!sanitized.includes("J-886"));
+  assert.ok(sanitized.includes(OFFICIAL_BRAND_PRODUCT_NAME));
+  assert.ok(!sanitized.includes("ওয়ারেন্টি"));
+  assert.ok(sanitized.includes("Replacement Guarantee"));
+  assert.ok(sanitized.includes("01402038494"));
+  assert.ok(!sanitized.includes("০১৪০২০৩৮৪৯৪"));
+
+  const { store, conversations, messagesList } = createInMemoryWhatsAppStore([
+    SAMPLE_PRODUCT,
+  ]);
+  const { ordersStore, ordersById } =
+    createInMemoryOrderAndOutboxStores(SAMPLE_PRODUCT);
+
+  // Step 4: Customer shares Name, Address, Phone WITHOUT explicit confirmation yet
+  const detailsWithoutConfirmPayload = {
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: "wamid.in.details.only",
+                  from: "8801722334455",
+                  timestamp: String(Math.floor(Date.now() / 1000)),
+                  type: "text",
+                  text: {
+                    body: "নাম: সোহেল আহমেদ, ঠিকানা: উত্তরা সেক্টর ৭, ঢাকা, মোবাইল: 01722334455",
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  // Mock Gemini returning confirmed=false because customer hasn't answered summary confirmation yet
+  const detectorFetchNotConfirmed = (async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    confirmed: false,
+                    customer_name: "সোহেল আহমেদ",
+                    phone: "01722334455",
+                    full_address: "উত্তরা সেক্টর ৭, ঢাকা",
+                    product_slug: "j-886",
+                    quantity: 1,
+                    note: null,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    )) as typeof fetch;
+
+  const sentReplies: string[] = [];
+  const step4Result = await processWhatsAppWebhookPost(
+    detailsWithoutConfirmPayload,
+    {
+      store,
+      ordersStore,
+      geminiApiKey: "fake_gemini_key",
+      aiAutoReplyEnabled: true,
+      whatsappConfig: {
+        phoneNumberId: "9988776655",
+        accessToken: "wa_cloud_token_123",
+      },
+      detectOrder: (params) =>
+        detectConfirmedWhatsAppOrder({
+          ...params,
+          fetchFn: detectorFetchNotConfirmed,
+        }),
+      generateReply: async () =>
+        "অর্ডার সারাংশ: AYAT Premium Hearing Aid (১টি), মূল্য ৳২,৪৯০, ফ্রি ডেলিভারি (২–৪ দিন), ক্যাশ অন ডেলিভারি। আপনার অর্ডারটি কি নিশ্চিত করবেন?",
+      sendWhatsAppReply: async (params) => {
+        sentReplies.push(params.body);
+        return { ok: true, waMessageId: `wamid.out.gate.${sentReplies.length}` };
+      },
+    },
+  );
+
+  // Order must NOT be created yet before explicit confirmation
+  assert.equal(step4Result.autoOrdersCreated.length, 0);
+  assert.equal(ordersById.size, 0);
+  assert.equal(conversations.get("8801722334455")?.auto_order_id, null);
+  assert.equal(sentReplies.length, 1);
+  assert.ok(sentReplies[0]?.includes("আপনার অর্ডারটি কি নিশ্চিত করবেন?"));
+
+  // Toggle OFF suppresses AI auto-reply completely
+  const disabledResult = await processWhatsAppWebhookPost(
+    {
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: "wamid.in.off.test",
+                    from: "8801722334455",
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                    type: "text",
+                    text: { body: "কত দিন লাগবে?" },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      store,
+      ordersStore,
+      geminiApiKey: "fake_gemini_key",
+      aiAutoReplyEnabled: false,
+      whatsappConfig: {
+        phoneNumberId: "9988776655",
+        accessToken: "wa_cloud_token_123",
+      },
+      detectOrder: async () => null,
+      generateReply: async () => "should-not-send",
+      sendWhatsAppReply: async () => ({
+        ok: true,
+        waMessageId: "wamid.should.not.happen",
+      }),
+    },
+  );
+
+  assert.equal(disabledResult.messagesInserted, 1);
+  assert.equal(disabledResult.aiRepliesSent.length, 0);
+  assert.ok(messagesList.some((m) => m.wa_message_id === "wamid.in.off.test"));
 });

@@ -7,6 +7,10 @@ import type {
 
 const GEMINI_MODEL = "gemini-2.5-flash";
 
+export const OFFICIAL_BRAND_PRODUCT_NAME = "AYAT Premium Hearing Aid";
+export const OFFICIAL_SUPPORT_PHONE = "01402038494";
+export const OFFICIAL_WEBSITE_URL = "https://ayathearingcare.com";
+
 export interface GenerateAutoReplyParams {
   messages: TranscriptMessageItem[];
   customerNameHint: string | null;
@@ -16,38 +20,117 @@ export interface GenerateAutoReplyParams {
   fetchFn?: typeof fetch;
 }
 
+/**
+ * Sanitizes any product display name or text so legacy supplier model codes
+ * and forbidden warranty phrasing never reach customers.
+ */
+export function sanitizeAiBrandOutput(rawText: string): string {
+  return rawText
+    .replace(/\bJ[-\s]?886\b/gi, OFFICIAL_BRAND_PRODUCT_NAME)
+    .replace(/রিপ্লেসমেন্ট\s*ওয়ারেন্টি|রিপ্লেসমেন্ট\s*ওয়ারেন্টি/g, "Replacement Guarantee")
+    .replace(/ওয়ারেন্টি|ওয়ারেন্টি/g, "Replacement Guarantee")
+    .replace(/\bReplacement\s+Warranty\b/gi, "Replacement Guarantee")
+    .replace(/\bWarranty\b/gi, "Replacement Guarantee")
+    .replace(/০১৪০২[-\s]?০৩৮৪৯৪|01402[-\s]038494/g, OFFICIAL_SUPPORT_PHONE)
+    .trim();
+}
+
 export function buildAutoOrderConfirmationMessage(
   order: CreateOrderResult,
 ): string {
+  const safeProductName = sanitizeAiBrandOutput(
+    /j[-\s]?886/i.test(order.productName)
+      ? `${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড)`
+      : order.productName,
+  );
+
   return [
-    `আসসালামু আলাইকুম ${order.customerName}! আপনার ক্যাশ-অন-ডেলিভারি অর্ডারটি সফলভাবে কনফার্ম হয়েছে।`,
+    `আসসালামু আলাইকুম ${order.customerName}। আপনার ক্যাশ-অন-ডেলিভারি অর্ডারটি সফলভাবে নিশ্চিত করা হয়েছে।`,
     "",
-    `অর্ডার আইডি: ${order.orderNumber}`,
-    `প্রোডাক্ট: ${order.productName} (${toBanglaDigits(order.quantity)}টি)`,
+    `Order ID: ${order.orderNumber}`,
+    `পণ্য: ${safeProductName} (${toBanglaDigits(order.quantity)}টি)`,
     `মোট বিল: ${formatBdtBangla(order.totalAmount)} (Cash on Delivery)`,
+    "ডেলিভারি: ফ্রি ডেলিভারি (২–৪ দিন)",
+    "সুবিধা: ৩ মাসের Replacement Guarantee",
     `ঠিকানা: ${order.fullAddress}`,
     "",
-    "আমাদের প্রতিনিধি শীঘ্রই কুরিয়ারের মাধ্যমে ডেলিভারি প্রক্রিয়া শুরু করবেন। যেকোনো সহায়তার জন্য কল করুন: 01402-038494 (AYAT Hearing Care)।",
+    `যেকোনো সহায়তার জন্য কল করুন: ${OFFICIAL_SUPPORT_PHONE} (${OFFICIAL_WEBSITE_URL})।`,
   ].join("\n");
 }
 
-function formatProductCatalogForPrompt(
-  products: ActiveProductSummary[],
-): string {
+function formatCatalogForMasterPrompt(products: ActiveProductSummary[]): string {
+  if (products.length === 0) {
+    return `- ${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড): Offer Price ৳২,৪৯০ (Regular Price ৳৩,৬৯০, Savings ৳১,২০০), Free Delivery (২–৪ দিন), ৩ মাসের Replacement Guarantee`;
+  }
+
   return products
     .map((p) => {
-      const deliveryLabel =
-        p.delivery_charge === 0
-          ? "সম্পূর্ণ ফ্রি ডেলিভারি (সারা বাংলাদেশ)"
-          : typeof p.delivery_charge === "number"
-            ? `${p.delivery_charge} টাকা ডেলিভারি চার্জ`
-            : "কুরিয়ার ডেলিভারি";
-      const warranty = p.warranty_text ?? "৩ মাসের রিপ্লেসমেন্ট ওয়ারেন্টি";
-      const deliveryTime =
-        p.delivery_time_text ?? "ঢাকায় ২৪–৪৮ ঘণ্টা, সারাদেশে ২–৪ কর্মদিবস";
-      const regular = p.regular_price ? `, রেগুলার মূল্য ৳${p.regular_price}` : "";
-      return `- ${p.name} (slug: ${p.slug}): অফার মূল্য ৳${p.offer_price}${regular}, ${deliveryLabel}, ওয়ারেন্টি: ${warranty}, ডেলিভারি সময়: ${deliveryTime}${p.subtitle ? `, বিবরণ: ${p.subtitle}` : ""}`;
+      const safeName = /j[-\s]?886/i.test(p.name) || p.slug.toLowerCase() === "j-886"
+        ? `${OFFICIAL_BRAND_PRODUCT_NAME} (রিচার্জেবল হিয়ারিং এইড)`
+        : sanitizeAiBrandOutput(p.name);
+      const offerBdt = formatBdtBangla(p.offer_price);
+      const delivery =
+        p.delivery_charge === 0 || p.delivery_charge === undefined
+          ? "Free Delivery (২–৪ দিন)"
+          : `${formatBdtBangla(p.delivery_charge)} ডেলিভারি চার্জ (২–৪ দিন)`;
+      return `- ${safeName}: Offer Price ${offerBdt}, Regular Price ৳৩,৬৯০, Savings ৳১,২০০, ${delivery}, ৩ মাসের Replacement Guarantee`;
     })
+    .join("\n");
+}
+
+export function buildMasterSystemPrompt(params: {
+  productsBlock: string;
+  customerNameHint: string | null;
+  existingOrderNumber: string | null;
+  transcript: string;
+}): string {
+  return [
+    "You are the official Customer Support & Brand Protection Assistant for **AYAT Hearing Care** (Tagline: Better Hearing, Better Life).",
+    `Official Website: ${OFFICIAL_WEBSITE_URL}`,
+    `Official Support Number (ALWAYS write in exact English digits): ${OFFICIAL_SUPPORT_PHONE}`,
+    "",
+    "### MANDATORY BRAND & PRODUCT PROTECTION RULES",
+    `1. STRICT PRODUCT NAMING: ONLY refer to the product as **${OFFICIAL_BRAND_PRODUCT_NAME}** (Bangla: রিচার্জেবল হিয়ারিং এইড). NEVER mention any legacy supplier model number under ANY circumstance, even if the customer asks directly.`,
+    `   - If a customer asks for a model number or supplier name, reply exactly: "আমাদের পণ্যটির নাম AYAT Premium Hearing Aid, যা AYAT Hearing Care-এর ব্র্যান্ড নামে বাজারজাত করা হয়।"`,
+    "   - NEVER claim AYAT Hearing Care is the factory manufacturer.",
+    "2. GUARANTEE TERMINOLOGY: ALWAYS say **৩ মাসের Replacement Guarantee** (or 3-month Replacement Guarantee). NEVER use the word 'Warranty' or 'ওয়ারেন্টি / ওয়ারেন্টি'.",
+    "",
+    "### APPROVED SPECS & POLICIES (NEVER INVENT UNVERIFIED SPECS)",
+    params.productsBlock,
+    "- Pricing: Regular Price ৳৩,৬৯০, Offer Price ৳২,৪৯০ (Savings ৳১,২০০).",
+    "- Delivery: সারা বাংলাদেশে ফ্রি ডেলিভারি (২–৪ দিন)।",
+    "- Payment: Cash on Delivery (ডেলিভারি ম্যানের সামনে দেখে চেক করে নেওয়া যাবে)।",
+    "- Guarantee: ৩ মাসের Replacement Guarantee (Return delivery charge if customer chooses to return: ৳১২০)।",
+    "- Charging & Battery: Full charge in ২ ঘণ্টা, Battery backup সর্বোচ্চ ৫০ ঘণ্টা পর্যন্ত, Type-C USB charging.",
+    "- Box Contents: Hearing Aid Device, USB Charging Cable, Ear Dome, User Manual, Guarantee Card.",
+    "",
+    "### LANGUAGE, TONE & SAFETY",
+    "- Reply in the customer's exact language style (Bangla, English, or Banglish).",
+    "- Tone: Warm, polite, respectful, family-friendly, concise (2–4 short lines where possible). Avoid unnecessary emojis and never pressure the customer.",
+    "- NEVER make false medical cure claims (never say it cures deafness or permanently restores natural hearing).",
+    "- MEDICAL SAFETY & HANDOVER: If the customer mentions ear pain, ear discharge/fluid, bleeding, sudden severe hearing loss, complaints, refund/replacement disputes, or unknown specs (such as two-ear/bilateral medical fitting or country of origin), do NOT guess. Politely advise consulting an ENT Specialist / Audiologist for medical symptoms and hand over to our human support team on 01402038494.",
+    "",
+    "### STEP-BY-STEP COD ORDER COLLECTION (ASK STRICTLY ONE QUESTION AT A TIME)",
+    params.existingOrderNumber
+      ? `Customer already has confirmed order ${params.existingOrderNumber}. Answer their inquiry politely, never ask to re-order, and share support ${OFFICIAL_SUPPORT_PHONE} if needed.`
+      : [
+          "Follow this exact sequence cleanly — ask ONLY the next missing step (ONE question at a time, never dump all 3 questions at once):",
+          "- Step 1 (Name missing): Ask \"আপনার নামটি বলবেন?\" (or polite equivalent in customer's language).",
+          "- Step 2 (Name given, Address missing): Ask for Full Delivery Address (District, Upazila, and Area).",
+          "- Step 3 (Name + Address given, Active Mobile Number missing): Ask for their active 11-digit Mobile Number.",
+          `- Step 4 (Name + Address + Active Mobile Number all present, but explicit confirmation NOT yet given): Present a clear Order Summary (${OFFICIAL_BRAND_PRODUCT_NAME}, Qty, Offer Price ৳২,৪৯০, Free Delivery, Cash on Delivery, ২–৪ দিন) and ask: "আপনার অর্ডারটি কি নিশ্চিত করবেন?"`,
+          "- Step 5: NEVER say the order is confirmed/placed until the customer explicitly confirms the order.",
+        ].join("\n"),
+    params.customerNameHint
+      ? `WhatsApp profile name hint: ${params.customerNameHint} (still ask Step 1 politely if customer has not stated their delivery name in chat).`
+      : "",
+    "",
+    "### RECENT CONVERSATION",
+    params.transcript,
+    "",
+    "Write ONLY the direct WhatsApp reply text (no JSON, no markdown fences, no quotation marks around the whole message):",
+  ]
+    .filter(Boolean)
     .join("\n");
 }
 
@@ -68,48 +151,20 @@ export async function generateBanglaWhatsAppAutoReply(
   }
 
   const transcript = messages
-    .slice(-14)
+    .slice(-16)
     .map(
       (msg) =>
-        `${msg.direction === "inbound" ? "Customer" : "Support"}: ${msg.body}`,
+        `${msg.direction === "inbound" ? "Customer" : "Support"}: ${sanitizeAiBrandOutput(msg.body)}`,
     )
     .join("\n");
 
-  const productsBlock =
-    availableProducts.length > 0
-      ? formatProductCatalogForPrompt(availableProducts)
-      : "- J-886 রিচার্জেবল হিয়ারিং ডিভাইস: অফার মূল্য ৳2,490, সারা বাংলাদেশে ফ্রি ডেলিভারি, ৩ মাসের রিপ্লেসমেন্ট ওয়ারেন্টি";
-
-  const prompt = [
-    "You are the warm, polite, helpful Bangladeshi Bangla customer support & order-closing WhatsApp assistant for AYAT Hearing Care (Better Hearing, Better Life).",
-    "",
-    "Live Catalog from Database:",
+  const productsBlock = formatCatalogForMasterPrompt(availableProducts);
+  const prompt = buildMasterSystemPrompt({
     productsBlock,
-    "",
-    "Key Verified J-886 Product & Service Details:",
-    "- Payment Method: সম্পূর্ণ ক্যাশ-অন-ডেলিভারি (Cash on Delivery) — পন্য হাতে পেয়ে টাকা পরিশোধ করবেন, আগে কোনো অগ্রিম লাগবে না।",
-    "- Battery Backup: একবার ফুল চার্জে সর্বোচ্চ ৫০ ঘণ্টা পর্যন্ত ব্যাকআপ দেয়।",
-    "- Charging: সহজ Type-C চার্জিং সুবিধা (ব্যাটারি কেনার ঝামেলা নেই)।",
-    "- Design & Use: অত্যন্ত হালকা ডিজাইন ও সহজ ON/OFF সুইচ — বয়স্করাও সহজে ব্যবহার করতে পারেন।",
-    "- Helpline: 01402-038494",
-    "",
-    "Strict Reply Rules:",
-    "1. Reply strictly in natural, polite, warm conversational Bangla (2 to 4 short sentences maximum, clean spacing).",
-    "2. Directly answer the customer's question accurately (price, free delivery, Cash on Delivery, battery backup, Type-C charging, ease of use, or replacement warranty).",
-    "3. NEVER make false medical cure claims (never claim the device medically cures deafness or permanently restores natural hearing; describe it accurately as a sound amplification / rechargeable hearing aid).",
-    "4. Do NOT fabricate numbers, discounts, or policies beyond the verified facts above.",
-    existingOrderNumber
-      ? `5. Note: This customer already has order ${existingOrderNumber}. Answer their question politely and share helpline 01402-038494 if needed; do not ask them to place the same order again.`
-      : "5. End gently by inviting them to confirm Cash on Delivery by sharing their: নাম (Name), মোবাইল নম্বর (Mobile Number), এবং পূর্ণ ডেলিভারি ঠিকানা (Full Delivery Address).",
-    customerNameHint ? `Customer WhatsApp profile name: ${customerNameHint}` : "",
-    "",
-    "Recent Conversation:",
+    customerNameHint,
+    existingOrderNumber,
     transcript,
-    "",
-    "Write ONLY the Bangla WhatsApp reply text (no quotes, no JSON, no markdown code blocks):",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  });
 
   const impl = fetchFn ?? fetch;
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -128,8 +183,8 @@ export async function generateBanglaWhatsAppAutoReply(
           },
         ],
         generationConfig: {
-          temperature: 0.4,
-          maxOutputTokens: 320,
+          temperature: 0.3,
+          maxOutputTokens: 380,
         },
       }),
       signal: AbortSignal.timeout(10_000),
@@ -147,12 +202,12 @@ export async function generateBanglaWhatsAppAutoReply(
       }>;
     };
 
-    const replyText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!replyText) {
+    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!rawText) {
       return null;
     }
 
-    return replyText.slice(0, 1500);
+    return sanitizeAiBrandOutput(rawText).slice(0, 1500);
   } catch (error) {
     console.error("[whatsapp-ai-reply] Failed to generate reply:", error);
     return null;
