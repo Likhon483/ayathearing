@@ -235,27 +235,38 @@ export function WhatsappInbox({
     }
   }
 
-  const fetchAiSettings = useCallback(async () => {
-    try {
-      const res = await fetch("/api/admin/whatsapp/settings");
-      if (!res.ok) return;
-      const data = (await res.json()) as Partial<AiAutoReplySettings>;
+  const applyAiSettingsPayload = useCallback(
+    (data: Partial<AiAutoReplySettings>) => {
       if (typeof data.enabled === "boolean") {
         setAiAutoReplyEnabled(data.enabled);
       }
-      if (typeof data.geminiConfigured === "boolean") {
+      if (typeof data.hasGeminiKey === "boolean") {
+        setGeminiConfigured(data.hasGeminiKey);
+      } else if (typeof data.geminiConfigured === "boolean") {
         setGeminiConfigured(data.geminiConfigured);
       }
       if (typeof data.whatsappSendConfigured === "boolean") {
         setWhatsappSendConfigured(data.whatsappSendConfigured);
       }
-      if (data.lastDiagnostic !== undefined) {
+      if (data.lastStatus !== undefined) {
+        setLastDiagnostic(data.lastStatus ?? null);
+      } else if (data.lastDiagnostic !== undefined) {
         setLastDiagnostic(data.lastDiagnostic ?? null);
       }
+    },
+    [],
+  );
+
+  const fetchAiSettings = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/whatsapp/settings");
+      if (!res.ok) return;
+      const data = (await res.json()) as Partial<AiAutoReplySettings>;
+      applyAiSettingsPayload(data);
     } catch {
       // ignore transient poll error
     }
-  }, []);
+  }, [applyAiSettingsPayload]);
 
   async function handleToggleAiAutoReply() {
     setTogglingAi(true);
@@ -267,28 +278,15 @@ export function WhatsappInbox({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: nextEnabled }),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json()) as Partial<AiAutoReplySettings> & {
         ok?: boolean;
-        enabled?: boolean;
-        geminiConfigured?: boolean;
-        whatsappSendConfigured?: boolean;
-        lastDiagnostic?: string | null;
         error?: string;
       };
       if (!res.ok || !data.ok) {
         setFeedbackError(data.error ?? "Failed to update AI Auto-Reply setting.");
         return;
       }
-      setAiAutoReplyEnabled(Boolean(data.enabled));
-      if (typeof data.geminiConfigured === "boolean") {
-        setGeminiConfigured(data.geminiConfigured);
-      }
-      if (typeof data.whatsappSendConfigured === "boolean") {
-        setWhatsappSendConfigured(data.whatsappSendConfigured);
-      }
-      if (data.lastDiagnostic !== undefined) {
-        setLastDiagnostic(data.lastDiagnostic ?? null);
-      }
+      applyAiSettingsPayload(data);
     } catch {
       setFeedbackError("Network error updating AI Auto-Reply setting.");
     } finally {
@@ -399,6 +397,7 @@ export function WhatsappInbox({
             <span
               title={lastDiagnostic}
               className={`max-w-[260px] truncate rounded-lg px-2.5 py-1.5 text-[11px] font-medium ring-1 ${
+                lastDiagnostic.startsWith("OK") ||
                 lastDiagnostic.startsWith("Last reply OK")
                   ? "bg-sky-50 text-sky-800 ring-sky-200"
                   : "bg-rose-50 text-rose-700 ring-rose-200"

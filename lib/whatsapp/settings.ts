@@ -13,8 +13,10 @@ export const WHATSAPP_AI_DIAGNOSTIC_SETTING_KEY = "whatsapp_ai_last_status";
 
 export interface AiAutoReplySettings {
   enabled: boolean;
+  hasGeminiKey: boolean;
   geminiConfigured: boolean;
   whatsappSendConfigured: boolean;
+  lastStatus: string | null;
   lastDiagnostic: string | null;
   lastDiagnosticAt: string | null;
 }
@@ -32,24 +34,23 @@ function getRuntimeStatusSummary() {
 }
 
 export async function recordAiDiagnosticStatus(status: string): Promise<void> {
-  const cleanStatus = status.trim().slice(0, 240);
+  const cleanStatus = status.trim().slice(0, 480);
   const nowIso = new Date().toISOString();
   globalForWaDiag.ayatWaAiLastStatus = {
     status: cleanStatus,
     updatedAt: nowIso,
   };
 
-  const payload = JSON.stringify({ status: cleanStatus, at: nowIso });
   const upsertDiag = async () => {
     await db
       .insert(appSettings)
       .values({
         setting_key: WHATSAPP_AI_DIAGNOSTIC_SETTING_KEY,
-        setting_value: payload,
+        setting_value: cleanStatus,
       })
       .onDuplicateKeyUpdate({
         set: {
-          setting_value: payload,
+          setting_value: cleanStatus,
         },
       });
   };
@@ -141,8 +142,10 @@ export async function getAiAutoReplySettings(): Promise<AiAutoReplySettings> {
 
     return {
       enabled: enabledRow ? enabledRow.value === "true" : geminiConfigured,
+      hasGeminiKey: geminiConfigured,
       geminiConfigured,
       whatsappSendConfigured,
+      lastStatus: lastDiagnostic,
       lastDiagnostic,
       lastDiagnosticAt,
     };
@@ -152,8 +155,10 @@ export async function getAiAutoReplySettings(): Promise<AiAutoReplySettings> {
     }
     return {
       enabled: geminiConfigured,
+      hasGeminiKey: geminiConfigured,
       geminiConfigured,
       whatsappSendConfigured,
+      lastStatus: memDiag?.status ?? null,
       lastDiagnostic: memDiag?.status ?? null,
       lastDiagnosticAt: memDiag?.updatedAt ?? null,
     };

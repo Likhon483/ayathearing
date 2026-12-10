@@ -352,7 +352,8 @@ test("X-Hub-Signature-256 HMAC validation accepts signed payloads and rejects ta
     );
     const signedRes = await postWhatsAppWebhook(signedReq);
     assert.equal(signedRes.status, 200);
-    const json = (await signedRes.json()) as { received: boolean };
+    const json = (await signedRes.json()) as { status: string; received: boolean };
+    assert.equal(json.status, "ok");
     assert.equal(json.received, true);
   } finally {
     if (previousSecret === undefined) delete process.env.META_APP_SECRET;
@@ -632,6 +633,7 @@ test("Gemini AI Auto-Reply answers customer question in Bangla via Graph API and
   assert.equal(result.messagesInserted, 1);
   assert.equal(result.autoOrdersCreated.length, 0);
   assert.equal(result.aiRepliesSent.length, 1);
+  assert.ok(result.aiDiagnostic?.startsWith("OK ("));
   assert.equal(geminiPrompts.length, 1);
   assert.ok(geminiPrompts[0]?.includes(OFFICIAL_BRAND_PRODUCT_NAME));
   assert.ok(!geminiPrompts[0]?.includes("J-886"));

@@ -25,12 +25,15 @@ export default async function AdminInboxPage() {
     console.error("[/admin/inbox] Self-healing schema check failed:", error);
   });
 
+  const hasGeminiKey = getGeminiApiKey().length > 0;
   const wa = getWhatsAppConfig();
   const fallbackAiSettings: AiAutoReplySettings = {
-    enabled: getGeminiApiKey().length > 0,
-    geminiConfigured: getGeminiApiKey().length > 0,
+    enabled: hasGeminiKey,
+    hasGeminiKey,
+    geminiConfigured: hasGeminiKey,
     whatsappSendConfigured:
       wa.phoneNumberId.trim().length > 0 && wa.accessToken.trim().length > 0,
+    lastStatus: null,
     lastDiagnostic: null,
     lastDiagnosticAt: null,
   };

@@ -397,9 +397,6 @@ export async function processWhatsAppWebhookPost(
     deps.recordDiagnostic ??
     (deps.store ? async () => undefined : recordAiDiagnosticStatus);
 
-  const aiAutoReplyEnabled =
-    deps.aiAutoReplyEnabled ?? (await isAiAutoReplyEnabled());
-
   const events = extractInboundWhatsAppEvents(payload);
   let messagesInserted = 0;
   let duplicatesSkipped = 0;
@@ -407,6 +404,21 @@ export async function processWhatsAppWebhookPost(
   const dispatchedOutboxIds: number[] = [];
   const aiRepliesSent: string[] = [];
   let aiDiagnostic: string | null = null;
+
+  if (events.length === 0) {
+    return {
+      eventsProcessed: 0,
+      messagesInserted: 0,
+      duplicatesSkipped: 0,
+      autoOrdersCreated,
+      dispatchedOutboxIds,
+      aiRepliesSent,
+      aiDiagnostic,
+    };
+  }
+
+  const aiAutoReplyEnabled =
+    deps.aiAutoReplyEnabled ?? (await isAiAutoReplyEnabled());
 
   const setDiagnostic = async (status: string) => {
     aiDiagnostic = status;
@@ -613,10 +625,11 @@ export async function processWhatsAppWebhookPost(
             createdAt: new Date(),
           });
           aiRepliesSent.push(replyTextToSend);
+          const tsLabel = new Date().toISOString();
           await setDiagnostic(
             newlyCreatedOrder
-              ? `Last reply OK (${newlyCreatedOrder.orderNumber})`
-              : "Last reply OK",
+              ? `OK (${tsLabel}) · Order ${newlyCreatedOrder.orderNumber}`
+              : `OK (${tsLabel})`,
           );
         } else {
           await setDiagnostic(sendRes.error);
