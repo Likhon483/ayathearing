@@ -1,11 +1,14 @@
 import crypto from "node:crypto";
-import { and, asc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, notLike, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { metaEventOutbox } from "@/db/schema";
+import { metaEventOutbox, type MetaOutboxStatus } from "@/db/schema";
 import { getMetaConfig, getStoreUrl } from "@/lib/env";
 import { toMetaBdPhone } from "@/lib/validation";
 
 const META_GRAPH_VERSION = "v21.0";
+export const PROCESSING_LEASE_PREFIX = "__PROCESSING__:";
+const PROCESSING_LEASE_MS = 60_000;
+export const DEFAULT_MAX_META_ATTEMPTS = 10;
 
 export interface MetaPurchaseEventInput {
   eventId: string;
@@ -41,6 +44,62 @@ export interface MetaCapiEventPayload {
     content_type: "product";
     num_items: number;
   };
+}
+
+export interface OutboxRecordSnapshot {
+  id: number;
+  event_id: string;
+  payload_json: string;
+  status: MetaOutboxStatus;
+  attempts: number;
+  last_error: string | null;
+}
+
+export interface OutboxRepository {
+  claimForProcessing(
+    outboxId: number,
+    nowIso: string,
+    leaseUntilIso: string,
+    maxAttempts?: number,
+  ): Promise<
+    | { claimed: true; row: OutboxRecordSnapshot }
+    | { claimed: false; currentStatus: MetaOutboxStatus | null }
+  >;
+  markSent(outboxId: number, sentAt: Date): Promise<void>;
+  markFailed(outboxId: number, errorMessage: string): Promise<void>;
+  listRetryCandidates(
+    limit: number,
+    nowIso: string,
+    maxAttempts: number,
+  ): Promise<number[]>;
+}
+
+export interface MetaCapiRuntimeDeps {
+  repo?: OutboxRepository;
+  fetchFn?: typeof fetch;
+  metaConfig?: () => {
+    pixelId: string;
+    accessToken: string;
+    testEventCode: string;
+  };
+}
+
+const inFlightOutboxDispatches = new Map<number, Promise<boolean>>();
+
+export function isOutboxProcessingLease(
+  lastError: string | null | undefined,
+): boolean {
+  return typeof lastError === "string" && lastError.startsWith(PROCESSING_LEASE_PREFIX);
+}
+
+export function sanitizeOutboxErrorForUi(
+  lastError: string | null | undefined,
+): string | null {
+  if (!lastError) return null;
+  if (isOutboxProcessingLease(lastError)) {
+    return "Dispatch in progress...";
+  }
+  return lastError;
 }
 
 function sha256Hex(value: string): string {
@@ -90,10 +149,111 @@ export function buildMetaPurchasePayload(
   };
 }
 
+const drizzleOutboxRepo: OutboxRepository = {
+  async claimForProcessing(outboxId, nowIso, leaseUntilIso, maxAttempts) {
+    const nowMarker = `${PROCESSING_LEASE_PREFIX}${nowIso}`;
+    const newMarker = `${PROCESSING_LEASE_PREFIX}${leaseUntilIso}`;
+
+    const whereConditions = [
+      eq(metaEventOutbox.id, outboxId),
+      inArray(metaEventOutbox.status, ["pending", "failed"]),
+      or(
+        isNull(metaEventOutbox.last_error),
+        notLike(metaEventOutbox.last_error, `${PROCESSING_LEASE_PREFIX}%`),
+        lt(metaEventOutbox.last_error, nowMarker),
+      ),
+    ];
+
+    if (typeof maxAttempts === "number") {
+      whereConditions.push(lt(metaEventOutbox.attempts, maxAttempts));
+    }
+
+    const [claimRes] = await db
+      .update(metaEventOutbox)
+      .set({
+        attempts: sql`${metaEventOutbox.attempts} + 1`,
+        last_error: newMarker,
+      })
+      .where(and(...whereConditions));
+
+    const rows = await db
+      .select({
+        id: metaEventOutbox.id,
+        event_id: metaEventOutbox.event_id,
+        payload_json: metaEventOutbox.payload_json,
+        status: metaEventOutbox.status,
+        attempts: metaEventOutbox.attempts,
+        last_error: metaEventOutbox.last_error,
+      })
+      .from(metaEventOutbox)
+      .where(eq(metaEventOutbox.id, outboxId))
+      .limit(1);
+
+    const row = rows[0];
+    if (!row || claimRes.affectedRows === 0) {
+      return {
+        claimed: false,
+        currentStatus: row?.status ?? null,
+      };
+    }
+
+    return {
+      claimed: true,
+      row,
+    };
+  },
+
+  async markSent(outboxId, sentAt) {
+    await db
+      .update(metaEventOutbox)
+      .set({
+        status: "sent",
+        last_error: null,
+        sent_at: sentAt,
+      })
+      .where(eq(metaEventOutbox.id, outboxId));
+  },
+
+  async markFailed(outboxId, errorMessage) {
+    await db
+      .update(metaEventOutbox)
+      .set({
+        status: "failed",
+        last_error: errorMessage,
+      })
+      .where(eq(metaEventOutbox.id, outboxId));
+  },
+
+  async listRetryCandidates(limit, nowIso, maxAttempts) {
+    const nowMarker = `${PROCESSING_LEASE_PREFIX}${nowIso}`;
+    const rows = await db
+      .select({ id: metaEventOutbox.id })
+      .from(metaEventOutbox)
+      .where(
+        and(
+          inArray(metaEventOutbox.status, ["pending", "failed"]),
+          lt(metaEventOutbox.attempts, maxAttempts),
+          or(
+            isNull(metaEventOutbox.last_error),
+            notLike(metaEventOutbox.last_error, `${PROCESSING_LEASE_PREFIX}%`),
+            lt(metaEventOutbox.last_error, nowMarker),
+          ),
+        ),
+      )
+      .orderBy(asc(metaEventOutbox.created_at))
+      .limit(limit);
+
+    return rows.map((row) => row.id);
+  },
+};
+
 async function sendMetaGraphRequest(
   eventPayload: MetaCapiEventPayload,
+  deps?: MetaCapiRuntimeDeps,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const { pixelId, accessToken, testEventCode } = getMetaConfig();
+  const { pixelId, accessToken, testEventCode } = (
+    deps?.metaConfig ?? getMetaConfig
+  )();
 
   if (!pixelId || !accessToken) {
     return {
@@ -102,6 +262,7 @@ async function sendMetaGraphRequest(
     };
   }
 
+  const fetchImpl = deps?.fetchFn ?? fetch;
   const endpoint = `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`;
   const requestBody: {
     data: [MetaCapiEventPayload];
@@ -117,7 +278,7 @@ async function sendMetaGraphRequest(
   }
 
   try {
-    const response = await fetch(endpoint, {
+    const response = await fetchImpl(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -136,87 +297,103 @@ async function sendMetaGraphRequest(
 
     return { ok: true };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown Meta CAPI network error";
+    const message =
+      error instanceof Error ? error.message : "Unknown Meta CAPI network error";
     return { ok: false, error: message.slice(0, 500) };
   }
 }
 
-export async function dispatchMetaOutboxById(outboxId: number): Promise<boolean> {
-  const rows = await db
-    .select()
-    .from(metaEventOutbox)
-    .where(eq(metaEventOutbox.id, outboxId))
-    .limit(1);
+async function executeOutboxDispatch(
+  outboxId: number,
+  options?: { maxAttempts?: number; deps?: MetaCapiRuntimeDeps },
+): Promise<boolean> {
+  const repo = options?.deps?.repo ?? drizzleOutboxRepo;
+  const now = Date.now();
+  const claim = await repo.claimForProcessing(
+    outboxId,
+    new Date(now).toISOString(),
+    new Date(now + PROCESSING_LEASE_MS).toISOString(),
+    options?.maxAttempts,
+  );
 
-  const row = rows[0];
-  if (!row || row.status === "sent") {
-    return row?.status === "sent";
+  if (!claim.claimed) {
+    return claim.currentStatus === "sent";
   }
 
-  let parsedPayload: MetaCapiEventPayload;
   try {
-    parsedPayload = JSON.parse(row.payload_json) as MetaCapiEventPayload;
-  } catch {
-    await db
-      .update(metaEventOutbox)
-      .set({
-        status: "failed",
-        attempts: row.attempts + 1,
-        last_error: "Invalid payload_json stored in outbox.",
-      })
-      .where(eq(metaEventOutbox.id, outboxId));
+    let parsedPayload: MetaCapiEventPayload;
+    try {
+      parsedPayload = JSON.parse(claim.row.payload_json) as MetaCapiEventPayload;
+    } catch {
+      await repo.markFailed(outboxId, "Invalid payload_json stored in outbox.");
+      return false;
+    }
+
+    const result = await sendMetaGraphRequest(parsedPayload, options?.deps);
+    if (result.ok) {
+      await repo.markSent(outboxId, new Date());
+      return true;
+    }
+
+    await repo.markFailed(outboxId, result.error);
+    return false;
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Unexpected outbox dispatch error";
+    await repo.markFailed(outboxId, message.slice(0, 500));
     return false;
   }
-
-  const result = await sendMetaGraphRequest(parsedPayload);
-
-  if (result.ok) {
-    await db
-      .update(metaEventOutbox)
-      .set({
-        status: "sent",
-        attempts: row.attempts + 1,
-        last_error: null,
-        sent_at: new Date(),
-      })
-      .where(eq(metaEventOutbox.id, outboxId));
-    return true;
-  }
-
-  await db
-    .update(metaEventOutbox)
-    .set({
-      status: "failed",
-      attempts: row.attempts + 1,
-      last_error: result.error,
-    })
-    .where(eq(metaEventOutbox.id, outboxId));
-
-  return false;
 }
 
-export async function retryPendingMetaEvents(limit = 25): Promise<{
+export async function dispatchMetaOutboxById(
+  outboxId: number,
+  options?: { maxAttempts?: number; deps?: MetaCapiRuntimeDeps },
+): Promise<boolean> {
+  // Only share in-flight promises for the default production repository
+  const useInProcessGuard = !options?.deps?.repo;
+  if (useInProcessGuard) {
+    const existingPromise = inFlightOutboxDispatches.get(outboxId);
+    if (existingPromise) {
+      return existingPromise;
+    }
+  }
+
+  const runPromise = executeOutboxDispatch(outboxId, options).finally(() => {
+    if (useInProcessGuard) {
+      inFlightOutboxDispatches.delete(outboxId);
+    }
+  });
+
+  if (useInProcessGuard) {
+    inFlightOutboxDispatches.set(outboxId, runPromise);
+  }
+
+  return runPromise;
+}
+
+export async function retryPendingMetaEvents(
+  limit = 25,
+  deps?: MetaCapiRuntimeDeps,
+): Promise<{
   processed: number;
   sent: number;
   failed: number;
 }> {
-  const candidates = await db
-    .select({ id: metaEventOutbox.id })
-    .from(metaEventOutbox)
-    .where(
-      and(
-        inArray(metaEventOutbox.status, ["pending", "failed"]),
-        lt(metaEventOutbox.attempts, 10),
-      ),
-    )
-    .orderBy(asc(metaEventOutbox.created_at))
-    .limit(limit);
+  const repo = deps?.repo ?? drizzleOutboxRepo;
+  const candidateIds = await repo.listRetryCandidates(
+    limit,
+    new Date().toISOString(),
+    DEFAULT_MAX_META_ATTEMPTS,
+  );
 
   let sent = 0;
   let failed = 0;
 
-  for (const item of candidates) {
-    const ok = await dispatchMetaOutboxById(item.id);
+  for (const outboxId of candidateIds) {
+    const ok = await dispatchMetaOutboxById(outboxId, {
+      maxAttempts: DEFAULT_MAX_META_ATTEMPTS,
+      deps,
+    });
     if (ok) {
       sent += 1;
     } else {
@@ -225,7 +402,7 @@ export async function retryPendingMetaEvents(limit = 25): Promise<{
   }
 
   return {
-    processed: candidates.length,
+    processed: candidateIds.length,
     sent,
     failed,
   };

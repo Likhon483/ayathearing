@@ -1,5 +1,6 @@
-import { NextRequest } from "next/server";
+import { after, NextRequest } from "next/server";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
+import { dispatchMetaOutboxById } from "@/lib/meta/capi";
 import { sendNewOrderTelegramAlert } from "@/lib/notifications/telegram";
 import { createCodOrder, OrderServiceError } from "@/lib/orders";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -114,14 +115,30 @@ export async function POST(request: NextRequest) {
     });
 
     if (!result.deduplicated) {
-      void sendNewOrderTelegramAlert({
-        orderNumber: result.orderNumber,
-        productName: result.productName,
-        quantity: result.quantity,
-        totalAmount: result.totalAmount,
-        customerName: result.customerName,
-        phone: result.phone,
-        fullAddress: result.fullAddress,
+      const outboxId = result.outboxId;
+      after(async () => {
+        const tasks: Promise<unknown>[] = [
+          sendNewOrderTelegramAlert({
+            orderNumber: result.orderNumber,
+            productName: result.productName,
+            quantity: result.quantity,
+            totalAmount: result.totalAmount,
+            customerName: result.customerName,
+            phone: result.phone,
+            fullAddress: result.fullAddress,
+          }),
+        ];
+
+        if (outboxId !== null) {
+          tasks.push(dispatchMetaOutboxById(outboxId));
+        }
+
+        const settled = await Promise.allSettled(tasks);
+        for (const item of settled) {
+          if (item.status === "rejected") {
+            console.error("[POST /api/orders] Post-response task error:", item.reason);
+          }
+        }
       });
     }
 
@@ -131,6 +148,7 @@ export async function POST(request: NextRequest) {
         success: true,
         order_number: result.orderNumber,
         total_amount: result.totalAmount,
+        quantity: result.quantity,
         event_id: result.eventId,
         currency: result.currency,
         deduplicated: result.deduplicated,

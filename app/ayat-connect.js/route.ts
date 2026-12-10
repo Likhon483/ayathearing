@@ -380,6 +380,7 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
 
           var data = result.body;
           var serverEventId = data.event_id || activeEventId;
+          var serverQty = Number(data.quantity) || qty;
           setOrderLock();
 
           var storageKey = "ayat_fbq_sent_" + serverEventId;
@@ -390,7 +391,7 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
             alreadySent = Boolean(state.firedEvents[serverEventId]);
           }
 
-          if (!alreadySent && typeof window.fbq === "function") {
+          if (!data.deduplicated && !alreadySent && typeof window.fbq === "function") {
             state.firedEvents[serverEventId] = true;
             try {
               window.sessionStorage.setItem(storageKey, "1");
@@ -405,7 +406,7 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
                 currency: data.currency || "BDT",
                 content_ids: [productSlug],
                 content_type: "product",
-                num_items: qty
+                num_items: serverQty
               },
               { eventID: serverEventId }
             );

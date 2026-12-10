@@ -9,6 +9,7 @@ import {
 } from "@/db/schema";
 import { getAdminSession } from "@/lib/auth";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
+import { sanitizeOutboxErrorForUi } from "@/lib/meta/capi";
 import { updateOrderStatusSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -95,7 +96,7 @@ export async function GET(
               event_id: outbox.event_id,
               status: outbox.status,
               attempts: outbox.attempts,
-              last_error: outbox.last_error,
+              last_error: sanitizeOutboxErrorForUi(outbox.last_error),
               created_at: outbox.created_at.toISOString(),
               sent_at: outbox.sent_at ? outbox.sent_at.toISOString() : null,
             }

@@ -8,7 +8,7 @@ import {
   products,
   type OrderRow,
 } from "@/db/schema";
-import { buildMetaPurchasePayload, dispatchMetaOutboxById } from "@/lib/meta/capi";
+import { buildMetaPurchasePayload } from "@/lib/meta/capi";
 import { toBanglaDigits } from "@/lib/format";
 import { type CreateOrderInput, normalizeBdPhone } from "@/lib/validation";
 
@@ -34,6 +34,7 @@ export interface CreateOrderResult {
   eventId: string;
   currency: "BDT";
   deduplicated: boolean;
+  outboxId: number | null;
   productName: string;
   quantity: number;
   customerName: string;
@@ -41,9 +42,103 @@ export interface CreateOrderResult {
   fullAddress: string;
 }
 
+export interface OrdersStore {
+  findByIdempotencyKey(idempotencyKey: string): Promise<OrderRow | null>;
+  hasRecentActiveOrder(phone: string, clientIp: string | null, since: Date): Promise<boolean>;
+  findActiveProductBySlug(slug: string): Promise<typeof products.$inferSelect | null>;
+  createOrderWithOutbox(params: {
+    orderValues: Omit<typeof orders.$inferInsert, "order_number">;
+    capiPayloadJson: string;
+    eventId: string;
+  }): Promise<{ orderId: number; orderNumber: string; outboxId: number }>;
+}
+
+const drizzleOrdersStore: OrdersStore = {
+  async findByIdempotencyKey(idempotencyKey) {
+    const rows = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.idempotency_key, idempotencyKey))
+      .limit(1);
+    return rows[0] ?? null;
+  },
+
+  async hasRecentActiveOrder(phone, clientIp, since) {
+    const duplicateIdentityCond = clientIp
+      ? or(eq(orders.phone, phone), eq(orders.client_ip, clientIp))
+      : eq(orders.phone, phone);
+
+    const rows = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          gte(orders.created_at, since),
+          notInArray(orders.status, ["cancelled", "returned"]),
+          duplicateIdentityCond,
+        ),
+      )
+      .limit(1);
+
+    return rows.length > 0;
+  },
+
+  async findActiveProductBySlug(slug) {
+    const rows = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.slug, slug), eq(products.is_active, true)))
+      .limit(1);
+    return rows[0] ?? null;
+  },
+
+  async createOrderWithOutbox({ orderValues, capiPayloadJson, eventId }) {
+    return db.transaction(async (tx) => {
+      const tempOrderNumber = `TMP-${crypto.randomUUID().slice(0, 20)}`;
+
+      const [insertRes] = await tx.insert(orders).values({
+        ...orderValues,
+        order_number: tempOrderNumber,
+      });
+
+      const orderId = Number(insertRes.insertId);
+      const orderNumber = `AYAT-${1000 + orderId}`;
+
+      await tx
+        .update(orders)
+        .set({ order_number: orderNumber })
+        .where(eq(orders.id, orderId));
+
+      await tx.insert(orderStatusHistory).values({
+        order_id: orderId,
+        old_status: "new",
+        new_status: "placed",
+        changed_by_admin_id: null,
+        note: "Customer placed COD order",
+      });
+
+      const [outboxRes] = await tx.insert(metaEventOutbox).values({
+        order_id: orderId,
+        event_name: "Purchase",
+        event_id: eventId,
+        payload_json: capiPayloadJson,
+        status: "pending",
+        attempts: 0,
+      });
+
+      return {
+        orderId,
+        orderNumber,
+        outboxId: Number(outboxRes.insertId),
+      };
+    });
+  },
+};
+
 export async function createCodOrder(
   input: CreateOrderInput,
   meta: CreateOrderMeta,
+  store: OrdersStore = drizzleOrdersStore,
 ): Promise<CreateOrderResult> {
   if (input.honeypot && input.honeypot.trim().length > 0) {
     throw new OrderServiceError("Invalid order submission.", 400);
@@ -60,13 +155,7 @@ export async function createCodOrder(
   const idempotencyKey =
     input.idempotency_key?.trim() || `idem_${crypto.randomUUID()}`;
 
-  const existingByKey = await db
-    .select()
-    .from(orders)
-    .where(eq(orders.idempotency_key, idempotencyKey))
-    .limit(1);
-
-  const existingOrder = existingByKey[0];
+  const existingOrder = await store.findByIdempotencyKey(idempotencyKey);
   if (existingOrder) {
     return {
       orderNumber: existingOrder.order_number,
@@ -74,6 +163,7 @@ export async function createCodOrder(
       eventId: existingOrder.event_id,
       currency: "BDT",
       deduplicated: true,
+      outboxId: null,
       productName: existingOrder.product_name,
       quantity: existingOrder.quantity,
       customerName: existingOrder.customer_name,
@@ -83,36 +173,20 @@ export async function createCodOrder(
   }
 
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-  const duplicateIdentityCond = meta.clientIp
-    ? or(eq(orders.phone, normalizedPhone), eq(orders.client_ip, meta.clientIp))
-    : eq(orders.phone, normalizedPhone);
+  const hasRecentDuplicate = await store.hasRecentActiveOrder(
+    normalizedPhone,
+    meta.clientIp,
+    oneHourAgo,
+  );
 
-  const recentActiveOrders = await db
-    .select({ id: orders.id })
-    .from(orders)
-    .where(
-      and(
-        gte(orders.created_at, oneHourAgo),
-        notInArray(orders.status, ["cancelled", "returned"]),
-        duplicateIdentityCond,
-      ),
-    )
-    .limit(1);
-
-  if (recentActiveOrders.length > 0) {
+  if (hasRecentDuplicate) {
     throw new OrderServiceError(
       "⚠️ আপনি সম্প্রতি একটি অর্ডার করেছেন। অনুগ্রহ করে ১ ঘণ্টা পরে আবার চেষ্টা করুন।",
       429,
     );
   }
 
-  const productRows = await db
-    .select()
-    .from(products)
-    .where(and(eq(products.slug, input.product_slug), eq(products.is_active, true)))
-    .limit(1);
-
-  const product = productRows[0];
+  const product = await store.findActiveProductBySlug(input.product_slug);
   if (!product) {
     throw new OrderServiceError(
       "দুঃখিত, এই পণ্যটি বর্তমানে অর্ডারের জন্য উপলব্ধ নয়।",
@@ -133,11 +207,22 @@ export async function createCodOrder(
   const eventId = input.event_id?.trim() || `evt_${crypto.randomUUID()}`;
   const eventSourceUrl = input.event_source_url?.trim() || meta.referer || null;
 
-  const created = await db.transaction(async (tx) => {
-    const tempOrderNumber = `TMP-${crypto.randomUUID().slice(0, 20)}`;
+  const capiPayload = buildMetaPurchasePayload({
+    eventId,
+    eventTimeUnix: Math.floor(Date.now() / 1000),
+    eventSourceUrl,
+    phone: normalizedPhone,
+    clientIp: meta.clientIp,
+    userAgent: meta.userAgent,
+    fbp: input.fbp,
+    fbc: input.fbc,
+    value: totalAmount,
+    productSlug: product.slug,
+    quantity: input.quantity,
+  });
 
-    const [insertRes] = await tx.insert(orders).values({
-      order_number: tempOrderNumber,
+  const created = await store.createOrderWithOutbox({
+    orderValues: {
       product_id: product.id,
       product_slug: product.slug,
       product_name: product.name,
@@ -158,57 +243,9 @@ export async function createCodOrder(
       fbc: input.fbc?.trim() || null,
       client_ip: meta.clientIp,
       user_agent: meta.userAgent,
-    });
-
-    const orderId = Number(insertRes.insertId);
-    const orderNumber = `AYAT-${1000 + orderId}`;
-
-    await tx
-      .update(orders)
-      .set({ order_number: orderNumber })
-      .where(eq(orders.id, orderId));
-
-    await tx.insert(orderStatusHistory).values({
-      order_id: orderId,
-      old_status: "new",
-      new_status: "placed",
-      changed_by_admin_id: null,
-      note: "Customer placed COD order",
-    });
-
-    const capiPayload = buildMetaPurchasePayload({
-      eventId,
-      eventTimeUnix: Math.floor(Date.now() / 1000),
-      eventSourceUrl,
-      phone: normalizedPhone,
-      clientIp: meta.clientIp,
-      userAgent: meta.userAgent,
-      fbp: input.fbp,
-      fbc: input.fbc,
-      value: totalAmount,
-      productSlug: product.slug,
-      quantity: input.quantity,
-    });
-
-    const [outboxRes] = await tx.insert(metaEventOutbox).values({
-      order_id: orderId,
-      event_name: "Purchase",
-      event_id: eventId,
-      payload_json: JSON.stringify(capiPayload),
-      status: "pending",
-      attempts: 0,
-    });
-
-    return {
-      orderId,
-      orderNumber,
-      outboxId: Number(outboxRes.insertId),
-    };
-  });
-
-  // Dispatch CAPI asynchronously without failing or delaying the customer response
-  void dispatchMetaOutboxById(created.outboxId).catch((error) => {
-    console.error("[meta-capi] Async dispatch error:", error);
+    },
+    capiPayloadJson: JSON.stringify(capiPayload),
+    eventId,
   });
 
   return {
@@ -217,6 +254,7 @@ export async function createCodOrder(
     eventId,
     currency: "BDT",
     deduplicated: false,
+    outboxId: created.outboxId,
     productName: product.name,
     quantity: input.quantity,
     customerName: input.customer_name.trim(),

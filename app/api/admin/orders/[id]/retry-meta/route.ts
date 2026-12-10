@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { metaEventOutbox } from "@/db/schema";
 import { getAdminSession } from "@/lib/auth";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
-import { dispatchMetaOutboxById } from "@/lib/meta/capi";
+import { dispatchMetaOutboxById, sanitizeOutboxErrorForUi } from "@/lib/meta/capi";
 
 export const dynamic = "force-dynamic";
 
@@ -59,7 +59,7 @@ export async function POST(
         ok: sent,
         status: updated?.status ?? "failed",
         attempts: updated?.attempts ?? outbox.attempts + 1,
-        last_error: updated?.last_error ?? null,
+        last_error: sanitizeOutboxErrorForUi(updated?.last_error),
         sent_at: updated?.sent_at ? updated.sent_at.toISOString() : null,
       },
       { status: 200 },

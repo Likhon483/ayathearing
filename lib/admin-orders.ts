@@ -6,6 +6,7 @@ import {
   orders,
   type OrderStatus,
 } from "@/db/schema";
+import { sanitizeOutboxErrorForUi } from "@/lib/meta/capi";
 
 export type DateRangeFilter = "today" | "7d" | "30d" | "all";
 
@@ -241,7 +242,7 @@ export async function queryAdminOrders(params: OrderQueryParams): Promise<{
     updated_at: row.updated_at.toISOString(),
     meta_status: row.meta_status ?? "pending",
     meta_attempts: Number(row.meta_attempts ?? 0),
-    meta_last_error: row.meta_last_error ?? null,
+    meta_last_error: sanitizeOutboxErrorForUi(row.meta_last_error),
     phone_order_count: phoneCountMap.get(row.phone) ?? 1,
   }));
 
