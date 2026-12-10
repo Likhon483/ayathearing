@@ -460,22 +460,22 @@ export function OrdersDashboard({
               Manage COD orders, courier slips, and Meta CAPI tracking across Bangladesh.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="grid grid-cols-2 gap-2 md:flex md:flex-wrap md:items-center md:gap-2.5">
             <button
               type="button"
               onClick={() => setCreateModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#10334B] px-4 py-2 text-sm font-bold text-[#F5B735] shadow-sm transition hover:bg-[#164463]"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#10334B] px-3 py-2 text-xs font-bold text-[#F5B735] shadow-sm transition hover:bg-[#164463] sm:px-4 sm:text-sm"
             >
-              <Plus className="h-4 w-4" />
-              <MessageCircle className="h-4 w-4" />
-              <span>Create WhatsApp Order</span>
+              <Plus className="h-4 w-4 shrink-0" />
+              <MessageCircle className="hidden h-4 w-4 shrink-0 sm:inline" />
+              <span className="truncate">WhatsApp Order</span>
             </button>
             <button
               type="button"
               onClick={handleToggleLiveAlert}
               aria-pressed={liveAlertEnabled}
               title="Poll every 20 seconds with chime and browser notification for new orders"
-              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-xs transition ${
+              className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold shadow-xs transition sm:px-3.5 ${
                 liveAlertEnabled
                   ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
                   : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
@@ -483,13 +483,13 @@ export function OrdersDashboard({
             >
               {liveAlertEnabled ? (
                 <>
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
-                  <Bell className="h-3.5 w-3.5" />
+                  <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-500" />
+                  <Bell className="h-3.5 w-3.5 shrink-0" />
                   <span>Live Alert: ON</span>
                 </>
               ) : (
                 <>
-                  <BellOff className="h-3.5 w-3.5" />
+                  <BellOff className="h-3.5 w-3.5 shrink-0" />
                   <span>Live Alert: OFF</span>
                 </>
               )}
@@ -498,17 +498,17 @@ export function OrdersDashboard({
               type="button"
               onClick={() => void fetchOrders()}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBE0EB] bg-white px-3.5 py-2 text-sm font-semibold text-[#10334B] shadow-xs transition hover:bg-[#EAF4F8] disabled:opacity-60"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#CBE0EB] bg-white px-3 py-2 text-xs font-semibold text-[#10334B] shadow-xs transition hover:bg-[#EAF4F8] disabled:opacity-60 sm:px-3.5 sm:text-sm"
             >
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-4 w-4 shrink-0 ${loading ? "animate-spin" : ""}`} />
               <span>Refresh</span>
             </button>
             <a
               href={csvExportHref}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#138B89] px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-[#0F716F]"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#138B89] px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#0F716F] sm:px-4 sm:text-sm"
             >
-              <Download className="h-4 w-4" />
-              <span>Export Courier CSV</span>
+              <Download className="h-4 w-4 shrink-0" />
+              <span className="truncate">Export CSV</span>
             </a>
           </div>
         </div>
@@ -571,14 +571,14 @@ export function OrdersDashboard({
         <OrdersReportingPanels reporting={reporting} />
 
         {/* Source Filter Tabs */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 whitespace-nowrap md:flex-wrap md:overflow-visible md:pb-0">
+          <span className="shrink-0 text-xs font-extrabold uppercase tracking-wider text-slate-500">
             Source:
           </span>
           <button
             type="button"
             onClick={() => setSourceFilter("all")}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
               sourceFilter === "all"
                 ? "border-[#10334B] bg-[#10334B] text-white"
                 : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
@@ -597,7 +597,7 @@ export function OrdersDashboard({
                 key={src}
                 type="button"
                 onClick={() => setSourceFilter(src)}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                   active
                     ? "border-[#138B89] bg-[#138B89] text-white"
                     : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
@@ -617,11 +617,11 @@ export function OrdersDashboard({
         </div>
 
         {/* Clickable Status Counters */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 whitespace-nowrap md:flex-wrap md:overflow-visible md:pb-0">
           <button
             type="button"
             onClick={() => setStatusFilter("all")}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition ${
               statusFilter === "all"
                 ? "border-[#10334B] bg-[#10334B] text-white shadow-xs"
                 : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
@@ -642,7 +642,7 @@ export function OrdersDashboard({
                 key={st}
                 type="button"
                 onClick={() => setStatusFilter(st)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold transition ${
                   active
                     ? "border-[#138B89] bg-[#138B89] text-white shadow-xs"
                     : "border-[#D7E6EE] bg-white text-[#10334B] hover:bg-[#EAF4F8]"
@@ -669,8 +669,8 @@ export function OrdersDashboard({
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search by Order # (AYAT-1001), Phone (017...), or Customer Name..."
-              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] py-2.5 pl-10 pr-9 text-sm text-[#10334B] outline-none transition focus:border-[#138B89] focus:bg-white focus:ring-2 focus:ring-[#138B89]/20"
+              placeholder="Search Order #, Phone, or Name..."
+              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] py-2.5 pl-10 pr-9 text-base text-[#10334B] outline-none transition focus:border-[#138B89] focus:bg-white focus:ring-2 focus:ring-[#138B89]/20 md:text-sm"
             />
             {searchInput && (
               <button
@@ -702,7 +702,7 @@ export function OrdersDashboard({
           </div>
         </div>
 
-        {/* Orders Table */}
+        {/* Orders List: Mobile Cards + Desktop Table */}
         <div className="overflow-hidden rounded-2xl border border-[#D7E6EE] bg-white shadow-xs">
           {orders.length === 0 ? (
             <div className="px-6 py-14 text-center">
@@ -715,8 +715,116 @@ export function OrdersDashboard({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-sm">
+            <>
+              {/* Mobile Order Cards */}
+              <div className="divide-y divide-slate-200 md:hidden">
+                {orders.map((order) => {
+                  const region = formatRegionLine(order.upazila, order.district);
+                  return (
+                    <div key={order.id} className="space-y-3 p-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void openOrderDetail(order.id)}
+                              className="text-base font-extrabold text-[#10334B] hover:text-[#138B89] hover:underline"
+                            >
+                              {order.order_number}
+                            </button>
+                            <OrderSourceBadge source={order.order_source} />
+                          </div>
+                          <div className="mt-0.5 text-xs text-slate-500">
+                            {formatDhakaDateTime(order.created_at)}
+                          </div>
+                        </div>
+                        <MetaStatusBadge status={order.meta_status} />
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F3F8FA] p-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-[#10334B]">
+                              {order.customer_name}
+                            </span>
+                            {order.phone_order_count > 1 && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF6DF] px-2 py-0.5 text-[10px] font-extrabold text-[#9A6700]">
+                                <UserCheck className="h-3 w-3" />
+                                Repeat ({order.phone_order_count}x)
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 text-xs leading-relaxed text-slate-600">
+                            {order.full_address}
+                            {region ? ` · ${region}` : ""}
+                          </div>
+                        </div>
+
+                        <a
+                          href={`tel:${order.phone}`}
+                          className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-[#138B89] px-3 py-2 text-xs font-bold text-white shadow-xs active:scale-[0.98]"
+                        >
+                          <Phone className="h-3.5 w-3.5" />
+                          <span>{order.phone}</span>
+                        </a>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <div className="min-w-0 truncate font-semibold text-[#10334B]">
+                          {order.product_name} × {order.quantity}
+                        </div>
+                        <div className="shrink-0 text-base font-extrabold text-[#10334B]">
+                          {formatBdtEnglish(order.total_amount)}
+                        </div>
+                      </div>
+
+                      <div>
+                        <select
+                          aria-label={`Change status for ${order.order_number}`}
+                          value={order.status}
+                          disabled={updatingId === order.id}
+                          onChange={(e) =>
+                            void handleStatusChange(
+                              order.id,
+                              e.target.value as OrderStatus,
+                            )
+                          }
+                          className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-bold text-[#10334B] outline-none transition focus:border-[#138B89] disabled:opacity-50"
+                        >
+                          {ORDER_STATUS_VALUES.map((st) => (
+                            <option key={st} value={st}>
+                              {ORDER_STATUS_META[st].label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void openOrderDetail(order.id)}
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-[#10334B] transition hover:bg-[#EAF4F8]"
+                        >
+                          <Eye className="h-4 w-4" />
+                          <span>View</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintSlip(order)}
+                          className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#10334B] px-3 py-2 text-sm font-bold text-white transition hover:bg-[#138B89]"
+                        >
+                          <Printer className="h-4 w-4" />
+                          <span>Slip</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b border-[#D7E6EE] bg-[#F3F8FA] text-[11px] font-bold uppercase tracking-wider text-slate-500">
                     <th className="px-4 py-3">Order</th>
@@ -860,7 +968,8 @@ export function OrdersDashboard({
                   ))}
                 </tbody>
               </table>
-            </div>
+              </div>
+            </>
           )}
         </div>
 

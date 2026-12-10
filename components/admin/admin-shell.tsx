@@ -11,6 +11,7 @@ import {
   Settings,
   ShieldCheck,
 } from "lucide-react";
+import { PwaInstallBanner } from "@/components/admin/pwa-install-banner";
 
 interface AdminShellProps {
   admin: {
@@ -44,9 +45,9 @@ export function AdminShell({ admin, storeUrl, children }: AdminShellProps) {
   }
 
   return (
-    <div className="min-h-screen bg-[#F3F8FA] text-[#102A3D]">
+    <div className="min-h-screen overflow-x-hidden bg-[#F3F8FA] text-[#102A3D]">
       <header className="no-print sticky top-0 z-30 border-b border-[#D7E6EE] bg-[#10334B] text-white shadow-sm">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             <Link href="/admin" className="flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#138B89] text-white shadow-inner">
@@ -68,7 +69,7 @@ export function AdminShell({ admin, storeUrl, children }: AdminShellProps) {
             </Link>
           </div>
 
-          <nav className="flex items-center gap-1.5 sm:gap-2">
+          <nav className="order-3 flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 md:order-none md:w-auto md:overflow-visible md:pb-0 sm:gap-2">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const isActive =
@@ -120,9 +121,10 @@ export function AdminShell({ admin, storeUrl, children }: AdminShellProps) {
             </button>
           </div>
         </div>
+        <PwaInstallBanner />
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">{children}</main>
+      <main className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-6">{children}</main>
     </div>
   );
 }

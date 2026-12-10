@@ -156,8 +156,8 @@ export function WhatsappOrderModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#10334B]/50 p-4 backdrop-blur-xs">
-      <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#10334B]/50 p-3 backdrop-blur-xs sm:p-4">
+      <div className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-[#10334B] px-6 py-4 text-white">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#138B89] text-white">
@@ -182,7 +182,7 @@ export function WhatsappOrderModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 p-6">
+        <form onSubmit={handleSubmit} className="space-y-4 p-4 sm:p-6">
           {error && (
             <div
               role="alert"
@@ -212,7 +212,7 @@ export function WhatsappOrderModal({
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
                 placeholder="Customer full name"
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               />
             </div>
 
@@ -226,7 +226,7 @@ export function WhatsappOrderModal({
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="01XXXXXXXXX"
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               />
             </div>
           </div>
@@ -242,7 +242,7 @@ export function WhatsappOrderModal({
               value={fullAddress}
               onChange={(e) => setFullAddress(e.target.value)}
               placeholder="House, road, area, thana, district"
-              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
             />
           </div>
 
@@ -254,7 +254,7 @@ export function WhatsappOrderModal({
               <select
                 value={productSlug}
                 onChange={(e) => handleProductChange(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm font-semibold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base font-semibold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               >
                 {products.map((p) => (
                   <option key={p.slug} value={p.slug}>
@@ -277,17 +277,17 @@ export function WhatsappOrderModal({
                 onChange={(e) =>
                   setQuantity(Math.min(Math.max(Number(e.target.value) || 1, 1), 10))
                 }
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm font-bold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base font-bold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <label className="mb-1 block text-xs font-bold text-[#10334B]">
                 Unit Price
               </label>
-              <div className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-sm font-bold text-slate-700">
+              <div className="rounded-xl border border-slate-200 bg-slate-100 px-3 py-2.5 text-base font-bold text-slate-700">
                 {formatBdtEnglish(unitPrice)}
               </div>
             </div>
@@ -301,7 +301,7 @@ export function WhatsappOrderModal({
                 min={0}
                 value={deliveryCharge}
                 onChange={(e) => setDeliveryCharge(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               />
             </div>
 
@@ -314,7 +314,7 @@ export function WhatsappOrderModal({
                 min={0}
                 value={discountAmount}
                 onChange={(e) => setDiscountAmount(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               />
             </div>
 
@@ -322,7 +322,7 @@ export function WhatsappOrderModal({
               <label className="mb-1 block text-xs font-bold text-[#10334B]">
                 COD Total
               </label>
-              <div className="rounded-xl border border-[#138B89]/30 bg-[#E6F4F4] px-3 py-2 text-sm font-extrabold text-[#10334B]">
+              <div className="rounded-xl border border-[#138B89]/30 bg-[#E6F4F4] px-3 py-2.5 text-base font-extrabold text-[#10334B]">
                 {formatBdtEnglish(calculatedTotal)}
               </div>
             </div>
@@ -338,7 +338,7 @@ export function WhatsappOrderModal({
                 onChange={(e) =>
                   setOrderSource(e.target.value as "whatsapp" | "manual")
                 }
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm font-semibold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base font-semibold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               >
                 <option value="whatsapp">WhatsApp</option>
                 <option value="manual">Manual / Phone</option>
@@ -354,7 +354,7 @@ export function WhatsappOrderModal({
                 onChange={(e) =>
                   setStatus(e.target.value as "placed" | "confirmed")
                 }
-                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm font-semibold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base font-semibold text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
               >
                 <option value="placed">Placed</option>
                 <option value="confirmed">Confirmed</option>
@@ -371,7 +371,7 @@ export function WhatsappOrderModal({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="Special delivery instructions or WhatsApp summary"
-              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2.5 text-base text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
             />
           </div>
 
@@ -397,82 +397,82 @@ export function WhatsappOrderModal({
                   value={ctwaClid}
                   onChange={(e) => setCtwaClid(e.target.value)}
                   placeholder="ctwa_clid (Click-to-WhatsApp)"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={fbclid}
                   onChange={(e) => setFbclid(e.target.value)}
                   placeholder="fbclid"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={fbc}
                   onChange={(e) => setFbc(e.target.value)}
                   placeholder="fbc"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={fbp}
                   onChange={(e) => setFbp(e.target.value)}
                   placeholder="fbp"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={campaignId}
                   onChange={(e) => setCampaignId(e.target.value)}
                   placeholder="campaign_id"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={adsetId}
                   onChange={(e) => setAdsetId(e.target.value)}
                   placeholder="adset_id"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={adId}
                   onChange={(e) => setAdId(e.target.value)}
                   placeholder="ad_id"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={utmSource}
                   onChange={(e) => setUtmSource(e.target.value)}
                   placeholder="utm_source"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
                 <input
                   type="text"
                   value={utmMedium}
                   onChange={(e) => setUtmMedium(e.target.value)}
                   placeholder="utm_medium"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-[#10334B] outline-none focus:border-[#138B89]"
                 />
               </div>
             )}
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:justify-end">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+              className="min-h-[44px] rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting || products.length === 0}
-              className="rounded-xl bg-[#138B89] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#0F716F] disabled:opacity-60"
+              className="min-h-[44px] rounded-xl bg-[#138B89] px-5 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#0F716F] disabled:opacity-60"
             >
-              {submitting ? "Creating Order..." : "Create Order & Send CAPI"}
+              {submitting ? "Creating..." : "Create Order"}
             </button>
           </div>
         </form>
