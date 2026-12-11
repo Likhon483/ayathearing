@@ -19,6 +19,7 @@ export async function GET(request: NextRequest) {
     const sp = request.nextUrl.searchParams;
     const conversations = await listInboxConversations({
       status: sp.get("status") ?? undefined,
+      channel: sp.get("channel") ?? undefined,
       q: sp.get("q") ?? undefined,
       limit: sp.get("limit") ? Number(sp.get("limit")) : 100,
     });

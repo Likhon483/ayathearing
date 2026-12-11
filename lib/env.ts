@@ -76,3 +76,11 @@ export function getWhatsAppConfig() {
 export function getGeminiApiKey(): string {
   return stripWrappingQuotes(process.env.GEMINI_API_KEY);
 }
+
+export function getFacebookEnvConfig() {
+  return {
+    pageId: stripWrappingQuotes(process.env.FACEBOOK_PAGE_ID),
+    pageAccessToken: stripWrappingQuotes(process.env.FACEBOOK_PAGE_ACCESS_TOKEN),
+    verifyToken: stripWrappingQuotes(process.env.FACEBOOK_VERIFY_TOKEN),
+  };
+}

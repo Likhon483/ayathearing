@@ -80,7 +80,9 @@ function createInMemoryWhatsAppStore(productsList: ProductRow[]) {
       if (!existing) {
         existing = {
           id: nextConvId++,
+          channel: "whatsapp",
           wa_phone: input.waPhone,
+          external_user_id: null,
           customer_name: input.customerName,
           ctwa_clid: input.ctwaClid,
           ad_id: input.adId,

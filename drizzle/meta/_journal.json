@@ -43,6 +43,13 @@
       "when": 1796955149459,
       "tag": "0005_overconfident_madame_hydra",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1796957317797,
+      "tag": "0006_nebulous_kid_colt",
+      "breakpoints": true
     }
   ]
 }

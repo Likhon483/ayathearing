@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { products } from "@/db/schema";
 import { requireAdminPage } from "@/lib/auth";
 import { getGeminiApiKey, getStoreUrl, getWhatsAppConfig } from "@/lib/env";
+import { getFacebookPublicSettings } from "@/lib/facebook/settings";
 import { listWhatsAppMedia } from "@/lib/whatsapp/media";
 import { ensureWhatsAppSchemaReady } from "@/lib/whatsapp/schema-guard";
 import {
@@ -44,6 +45,7 @@ export default async function AdminInboxPage() {
     activeProducts,
     initialAiAutoReply,
     initialMediaRows,
+    initialFacebookSettings,
   ] = await Promise.all([
     listInboxConversations({ status: "all", q: "", limit: 100 }).catch(
       (error): InboxConversationSummary[] => {
@@ -77,6 +79,15 @@ export default async function AdminInboxPage() {
       console.error("[/admin/inbox] Failed loading media vault:", error);
       return [];
     }),
+    getFacebookPublicSettings().catch(() => ({
+      pageId: "",
+      verifyToken: "",
+      hasPageAccessToken: false,
+      pageAccessTokenMasked: null,
+      messengerAiEnabled: true,
+      fbCommentAutoReplyEnabled: true,
+      facebookConfigured: false,
+    })),
   ]);
 
   const initialMediaItems = initialMediaRows.map((item) => ({
@@ -94,6 +105,11 @@ export default async function AdminInboxPage() {
         products={activeProducts}
         initialAiAutoReply={initialAiAutoReply}
         initialMediaItems={initialMediaItems}
+        initialFacebookSettings={{
+          messengerAiEnabled: initialFacebookSettings.messengerAiEnabled,
+          fbCommentAutoReplyEnabled:
+            initialFacebookSettings.fbCommentAutoReplyEnabled,
+        }}
         initialWarning={initialWarning}
       />
     </AdminShell>

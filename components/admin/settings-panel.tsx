@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, CheckCircle2, Code2, Copy, KeyRound, ShieldCheck, User } from "lucide-react";
+import { Check, CheckCircle2, Code2, Copy, KeyRound, MessageCircle, PlugZap, ShieldCheck, User } from "lucide-react";
+import type { FacebookPublicSettings } from "@/lib/facebook/settings";
 
 interface SettingsPanelProps {
   admin: {
@@ -11,6 +12,7 @@ interface SettingsPanelProps {
     email: string;
   };
   appUrl: string;
+  facebook: FacebookPublicSettings;
   integrations: {
     metaPixelConfigured: boolean;
     metaCapiConfigured: boolean;
@@ -20,9 +22,28 @@ interface SettingsPanelProps {
   };
 }
 
-export function SettingsPanel({ admin, appUrl, integrations }: SettingsPanelProps) {
+export function SettingsPanel({
+  admin,
+  appUrl,
+  facebook,
+  integrations,
+}: SettingsPanelProps) {
   const router = useRouter();
   const [snippetCopied, setSnippetCopied] = useState(false);
+  const [fbWebhookCopied, setFbWebhookCopied] = useState(false);
+  const [fbPageId, setFbPageId] = useState(facebook.pageId);
+  const [fbVerifyToken, setFbVerifyToken] = useState(facebook.verifyToken);
+  const [fbAccessTokenInput, setFbAccessTokenInput] = useState("");
+  const [fbHasToken, setFbHasToken] = useState(facebook.hasPageAccessToken);
+  const [fbTokenMasked, setFbTokenMasked] = useState(facebook.pageAccessTokenMasked);
+  const [fbMessengerAi, setFbMessengerAi] = useState(facebook.messengerAiEnabled);
+  const [fbCommentAi, setFbCommentAi] = useState(facebook.fbCommentAutoReplyEnabled);
+  const [fbSaving, setFbSaving] = useState(false);
+  const [fbTesting, setFbTesting] = useState(false);
+  const [fbMessage, setFbMessage] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
   const [name, setName] = useState(admin.name);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMessage, setProfileMessage] = useState<{
@@ -119,6 +140,96 @@ export function SettingsPanel({ admin, appUrl, integrations }: SettingsPanelProp
       });
     } finally {
       setPasswordSaving(false);
+    }
+  }
+
+  async function handleSaveFacebook(e: React.FormEvent) {
+    e.preventDefault();
+    setFbSaving(true);
+    setFbMessage(null);
+    try {
+      const res = await fetch("/api/admin/facebook/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pageId: fbPageId.trim(),
+          verifyToken: fbVerifyToken.trim(),
+          ...(fbAccessTokenInput.trim()
+            ? { pageAccessToken: fbAccessTokenInput.trim() }
+            : {}),
+          messengerAiEnabled: fbMessengerAi,
+          fbCommentAutoReplyEnabled: fbCommentAi,
+        }),
+      });
+      const data = (await res.json()) as FacebookPublicSettings & {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFbMessage({
+          type: "err",
+          text: data.error ?? "Failed to save Facebook settings.",
+        });
+        return;
+      }
+      setFbAccessTokenInput("");
+      setFbHasToken(data.hasPageAccessToken);
+      setFbTokenMasked(data.pageAccessTokenMasked);
+      setFbMessage({
+        type: "ok",
+        text: "Facebook Page & Messenger settings saved.",
+      });
+      router.refresh();
+    } catch {
+      setFbMessage({
+        type: "err",
+        text: "Network error saving Facebook settings.",
+      });
+    } finally {
+      setFbSaving(false);
+    }
+  }
+
+  async function handleTestFacebookConnection() {
+    setFbTesting(true);
+    setFbMessage(null);
+    try {
+      const res = await fetch("/api/admin/facebook/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(fbAccessTokenInput.trim()
+            ? { pageAccessToken: fbAccessTokenInput.trim() }
+            : {}),
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        pageId?: string;
+        pageName?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFbMessage({
+          type: "err",
+          text: data.error ?? "Facebook connection test failed.",
+        });
+        return;
+      }
+      if (!fbPageId.trim() && data.pageId) {
+        setFbPageId(data.pageId);
+      }
+      setFbMessage({
+        type: "ok",
+        text: `Connected to Page: ${data.pageName} (ID: ${data.pageId})`,
+      });
+    } catch {
+      setFbMessage({
+        type: "err",
+        text: "Network error testing Facebook connection.",
+      });
+    } finally {
+      setFbTesting(false);
     }
   }
 
@@ -379,6 +490,179 @@ export function SettingsPanel({ admin, appUrl, integrations }: SettingsPanelProp
             {`<script src="${appUrl}/ayat-connect.js" data-product="j-886" defer></script>`}
           </code>
         </p>
+      </div>
+
+      {/* Facebook Page & Messenger Integration Card */}
+      <div className="rounded-2xl border border-[#D7E6EE] bg-white p-6 shadow-xs">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+              <MessageCircle className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-[#10334B]">
+                Facebook Page &amp; Messenger Integration
+              </h2>
+              <p className="text-xs text-slate-500">
+                Configure Messenger DM bot, Page Feed comment auto-replies, and private DM follow-up.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={fbTesting}
+            onClick={() => void handleTestFacebookConnection()}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-bold text-blue-800 transition hover:bg-blue-100 disabled:opacity-60"
+          >
+            <PlugZap className="h-4 w-4" />
+            <span>{fbTesting ? "Testing..." : "Test Page Connection"}</span>
+          </button>
+        </div>
+
+        <div className="mb-4 rounded-xl border border-[#DCE8EE] bg-[#F3F8FA] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                Webhook Callback URL
+              </p>
+              <code className="mt-0.5 block break-all font-mono text-xs font-semibold text-[#10334B]">
+                {`${appUrl}/api/webhooks/facebook`}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard
+                  .writeText(`${appUrl}/api/webhooks/facebook`)
+                  .then(() => {
+                    setFbWebhookCopied(true);
+                    setTimeout(() => setFbWebhookCopied(false), 2000);
+                  });
+              }}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[#D4E2EA] bg-white px-3 py-1.5 text-xs font-bold text-[#10334B] hover:bg-slate-50"
+            >
+              {fbWebhookCopied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy URL</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {fbMessage && (
+          <div
+            className={`mb-4 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+              fbMessage.type === "ok"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                : "border-rose-200 bg-rose-50 text-rose-700"
+            }`}
+          >
+            {fbMessage.text}
+          </div>
+        )}
+
+        <form onSubmit={handleSaveFacebook} className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="fb-page-id"
+                className="mb-1 block text-xs font-bold text-[#10334B]"
+              >
+                Facebook Page ID
+              </label>
+              <input
+                id="fb-page-id"
+                type="text"
+                value={fbPageId}
+                onChange={(e) => setFbPageId(e.target.value)}
+                placeholder="e.g. 123456789012345"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3.5 py-2.5 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="fb-verify-token"
+                className="mb-1 block text-xs font-bold text-[#10334B]"
+              >
+                Webhook Verify Token (falls back to WHATSAPP_VERIFY_TOKEN)
+              </label>
+              <input
+                id="fb-verify-token"
+                type="text"
+                value={fbVerifyToken}
+                onChange={(e) => setFbVerifyToken(e.target.value)}
+                placeholder="ayat_fb_verify_token"
+                className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3.5 py-2.5 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="fb-page-token"
+              className="mb-1 block text-xs font-bold text-[#10334B]"
+            >
+              Facebook Page Access Token{" "}
+              {fbHasToken && fbTokenMasked && (
+                <span className="ml-1 font-mono font-normal text-emerald-700">
+                  (Saved: {fbTokenMasked})
+                </span>
+              )}
+            </label>
+            <input
+              id="fb-page-token"
+              type="password"
+              autoComplete="off"
+              value={fbAccessTokenInput}
+              onChange={(e) => setFbAccessTokenInput(e.target.value)}
+              placeholder={
+                fbHasToken
+                  ? "Leave blank to keep existing Page Access Token, or paste new token..."
+                  : "Paste long-lived Page Access Token..."
+              }
+              className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3.5 py-2.5 text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-5">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-[#10334B]">
+              <input
+                type="checkbox"
+                checked={fbMessengerAi}
+                onChange={(e) => setFbMessengerAi(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#138B89]"
+              />
+              <span>Messenger AI Auto-Reply Enabled</span>
+            </label>
+
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-[#10334B]">
+              <input
+                type="checkbox"
+                checked={fbCommentAi}
+                onChange={(e) => setFbCommentAi(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-[#138B89]"
+              />
+              <span>FB Page Comment Auto-Reply &amp; Private DM Enabled</span>
+            </label>
+          </div>
+
+          <button
+            type="submit"
+            disabled={fbSaving}
+            className="rounded-xl bg-[#10334B] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#138B89] disabled:opacity-60"
+          >
+            {fbSaving ? "Saving..." : "Save Facebook Settings"}
+          </button>
+        </form>
       </div>
     </div>
   );

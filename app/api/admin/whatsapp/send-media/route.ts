@@ -3,6 +3,11 @@ import { z } from "zod";
 import { getAdminSession } from "@/lib/auth";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
 import { getWhatsAppConfig } from "@/lib/env";
+import {
+  sendMessengerMediaMessage,
+  sendMessengerTextMessage,
+} from "@/lib/facebook/client";
+import { getFacebookRuntimeConfig } from "@/lib/facebook/settings";
 import { sendWhatsAppMediaMessage } from "@/lib/whatsapp/client";
 import {
   buildMediaOutboundMessageBody,
@@ -72,22 +77,57 @@ export async function POST(request: NextRequest) {
     const cleanCaption = sanitizeMediaCaption(media.caption);
     const { phoneNumberId, accessToken } = getWhatsAppConfig();
 
-    const sendRes = await sendWhatsAppMediaMessage({
-      to: detail.conversation.wa_phone,
-      mediaType: media.media_type,
-      metaMediaId: media.meta_media_id,
-      sourceUrl: media.source_url,
-      caption: cleanCaption,
-      phoneNumberId,
-      accessToken,
-    });
+    let outboundMessageId: string;
+    if (detail.conversation.channel === "messenger") {
+      const fbCfg = await getFacebookRuntimeConfig();
+      const psid =
+        detail.conversation.external_user_id ||
+        detail.conversation.wa_phone.replace(/^fb:/, "");
 
-    if (!sendRes.ok) {
-      return jsonWithCors(
-        request,
-        { error: sendRes.error },
-        { status: sendRes.statusCode },
-      );
+      const fbMediaRes = await sendMessengerMediaMessage({
+        recipientPsid: psid,
+        mediaType: media.media_type,
+        sourceUrl: media.source_url,
+        metaMediaId: media.meta_media_id,
+        whatsappAccessToken: accessToken,
+        pageAccessToken: fbCfg.pageAccessToken,
+      });
+
+      if (!fbMediaRes.ok) {
+        return jsonWithCors(
+          request,
+          { error: fbMediaRes.error },
+          { status: fbMediaRes.statusCode },
+        );
+      }
+
+      outboundMessageId = fbMediaRes.messageId;
+      if (cleanCaption) {
+        await sendMessengerTextMessage({
+          recipientPsid: psid,
+          text: cleanCaption,
+          pageAccessToken: fbCfg.pageAccessToken,
+        }).catch(() => undefined);
+      }
+    } else {
+      const sendRes = await sendWhatsAppMediaMessage({
+        to: detail.conversation.wa_phone,
+        mediaType: media.media_type,
+        metaMediaId: media.meta_media_id,
+        sourceUrl: media.source_url,
+        caption: cleanCaption,
+        phoneNumberId,
+        accessToken,
+      });
+
+      if (!sendRes.ok) {
+        return jsonWithCors(
+          request,
+          { error: sendRes.error },
+          { status: sendRes.statusCode },
+        );
+      }
+      outboundMessageId = sendRes.waMessageId;
     }
 
     const outboundBody = buildMediaOutboundMessageBody(
@@ -98,7 +138,7 @@ export async function POST(request: NextRequest) {
 
     const message = await recordOutboundWhatsAppMessage({
       conversationId: detail.conversation.id,
-      waMessageId: sendRes.waMessageId,
+      waMessageId: outboundMessageId,
       body: outboundBody,
       senderType: "human",
     });

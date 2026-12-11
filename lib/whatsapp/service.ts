@@ -1,11 +1,13 @@
 import { and, asc, desc, eq, gte, isNull, like, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  CONVERSATION_CHANNEL_VALUES,
   orders,
   products,
   WHATSAPP_CONVERSATION_STATUS_VALUES,
   whatsappConversations,
   whatsappMessages,
+  type ConversationChannel,
   type OrderStatus,
   type WhatsappConversationRow,
   type WhatsappConversationStatus,
@@ -130,7 +132,9 @@ const drizzleWhatsAppStore: WhatsAppStore = {
       if (!existing) {
         try {
           const [insertRes] = await db.insert(whatsappConversations).values({
+            channel: "whatsapp",
             wa_phone: input.waPhone,
+            external_user_id: null,
             customer_name: input.customerName,
             ctwa_clid: input.ctwaClid,
             ad_id: input.adId,
@@ -721,7 +725,9 @@ export async function processWhatsAppWebhookPost(
 
 export interface InboxConversationSummary {
   id: number;
+  channel: ConversationChannel;
   wa_phone: string;
+  external_user_id: string | null;
   customer_name: string | null;
   ctwa_clid: string | null;
   ad_id: string | null;
@@ -755,12 +761,29 @@ export interface InboxConversationDetail {
 
 export async function listInboxConversations(params?: {
   status?: string;
+  channel?: string;
   q?: string;
   limit?: number;
 }): Promise<InboxConversationSummary[]> {
   return withWhatsAppSchemaHealing(async () => {
     const conditions = [];
     const normalizedStatus = params?.status?.trim().toLowerCase();
+    const normalizedChannel = params?.channel?.trim().toLowerCase();
+
+    if (
+      normalizedChannel &&
+      normalizedChannel !== "all" &&
+      (CONVERSATION_CHANNEL_VALUES as readonly string[]).includes(
+        normalizedChannel,
+      )
+    ) {
+      conditions.push(
+        eq(
+          whatsappConversations.channel,
+          normalizedChannel as ConversationChannel,
+        ),
+      );
+    }
 
     if (
       normalizedStatus &&
@@ -783,6 +806,7 @@ export async function listInboxConversations(params?: {
       conditions.push(
         or(
           like(whatsappConversations.wa_phone, pattern),
+          like(whatsappConversations.external_user_id, pattern),
           like(whatsappConversations.customer_name, pattern),
           like(whatsappConversations.ad_id, pattern),
           like(whatsappConversations.headline, pattern),
@@ -795,7 +819,9 @@ export async function listInboxConversations(params?: {
     const convRows = await db
       .select({
         id: whatsappConversations.id,
+        channel: whatsappConversations.channel,
         wa_phone: whatsappConversations.wa_phone,
+        external_user_id: whatsappConversations.external_user_id,
         customer_name: whatsappConversations.customer_name,
         ctwa_clid: whatsappConversations.ctwa_clid,
         ad_id: whatsappConversations.ad_id,
@@ -896,7 +922,9 @@ export async function listInboxConversations(params?: {
       const stats = latestMap.get(row.id);
       return {
         id: row.id,
+        channel: (row.channel as ConversationChannel) ?? "whatsapp",
         wa_phone: row.wa_phone,
+        external_user_id: row.external_user_id ?? null,
         customer_name: row.customer_name,
         ctwa_clid: row.ctwa_clid,
         ad_id: row.ad_id,
@@ -924,7 +952,9 @@ export async function getInboxConversationDetail(
     const convRows = await db
       .select({
         id: whatsappConversations.id,
+        channel: whatsappConversations.channel,
         wa_phone: whatsappConversations.wa_phone,
+        external_user_id: whatsappConversations.external_user_id,
         customer_name: whatsappConversations.customer_name,
         ctwa_clid: whatsappConversations.ctwa_clid,
         ad_id: whatsappConversations.ad_id,
@@ -962,7 +992,9 @@ export async function getInboxConversationDetail(
     return {
       conversation: {
         id: conv.id,
+        channel: (conv.channel as ConversationChannel) ?? "whatsapp",
         wa_phone: conv.wa_phone,
+        external_user_id: conv.external_user_id ?? null,
         customer_name: conv.customer_name,
         ctwa_clid: conv.ctwa_clid,
         ad_id: conv.ad_id,

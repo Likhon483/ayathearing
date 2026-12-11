@@ -224,6 +224,22 @@ export function detectConsultativeFunnelReply(
     return null;
   }
 
+  // Stage 2: Customer states recipient ("নিজের জন্য" or "বাবার জন্য নিতে চাই") before order collection
+  if (!stage2Sent && !stage3Sent) {
+    if (FAMILY_RECIPIENT_REGEX.test(trimmed)) {
+      return {
+        reply: FUNNEL_STAGE_2_PROBLEM_FAMILY,
+        stage: "funnel-stage-2-family",
+      };
+    }
+    if (SELF_RECIPIENT_REGEX.test(trimmed)) {
+      return {
+        reply: FUNNEL_STAGE_2_PROBLEM_SELF,
+        stage: "funnel-stage-2-self",
+      };
+    }
+  }
+
   // Stage 4: Customer shows interest in ordering (after Stage 3, or explicit strong intent before Stage 4)
   if (
     !stage4Sent &&
@@ -244,22 +260,6 @@ export function detectConsultativeFunnelReply(
       reply: buildFunnelStage3Presentation(recipient),
       stage: "funnel-stage-3",
     };
-  }
-
-  // Stage 2: Customer states recipient ("নিজের জন্য" or "বাবা/মা/পরিবারের কারো জন্য")
-  if (!stage2Sent && !stage3Sent) {
-    if (FAMILY_RECIPIENT_REGEX.test(trimmed)) {
-      return {
-        reply: FUNNEL_STAGE_2_PROBLEM_FAMILY,
-        stage: "funnel-stage-2-family",
-      };
-    }
-    if (SELF_RECIPIENT_REGEX.test(trimmed)) {
-      return {
-        reply: FUNNEL_STAGE_2_PROBLEM_SELF,
-        stage: "funnel-stage-2-self",
-      };
-    }
   }
 
   // Stage 1: Initial greeting / general inquiry before any outbound message has been sent

@@ -39,6 +39,13 @@ export const WHATSAPP_CONVERSATION_STATUS_VALUES = [
 export type WhatsappConversationStatus =
   (typeof WHATSAPP_CONVERSATION_STATUS_VALUES)[number];
 
+export const CONVERSATION_CHANNEL_VALUES = [
+  "whatsapp",
+  "messenger",
+] as const;
+
+export type ConversationChannel = (typeof CONVERSATION_CHANNEL_VALUES)[number];
+
 export const WHATSAPP_MESSAGE_DIRECTION_VALUES = [
   "inbound",
   "outbound",
@@ -174,10 +181,15 @@ export const whatsappConversations = mysqlTable(
   "whatsapp_conversations",
   {
     id: int("id").autoincrement().primaryKey(),
-    wa_phone: varchar("wa_phone", { length: 20 }).notNull(),
+    channel: varchar("channel", { length: 24 })
+      .$type<ConversationChannel>()
+      .notNull()
+      .default("whatsapp"),
+    wa_phone: varchar("wa_phone", { length: 64 }).notNull(),
+    external_user_id: varchar("external_user_id", { length: 128 }),
     customer_name: varchar("customer_name", { length: 160 }),
     ctwa_clid: varchar("ctwa_clid", { length: 255 }),
-    ad_id: varchar("ad_id", { length: 100 }),
+    ad_id: varchar("ad_id", { length: 128 }),
     headline: varchar("headline", { length: 255 }),
     last_message_at: timestamp("last_message_at").defaultNow().notNull(),
     auto_order_id: int("auto_order_id").references(() => orders.id, {
@@ -190,6 +202,10 @@ export const whatsappConversations = mysqlTable(
   },
   (table) => [
     uniqueIndex("whatsapp_conversations_wa_phone_uidx").on(table.wa_phone),
+    index("whatsapp_conversations_channel_idx").on(
+      table.channel,
+      table.wa_phone,
+    ),
     index("whatsapp_conversations_last_msg_idx").on(table.last_message_at),
     index("whatsapp_conversations_status_idx").on(table.status),
   ],
@@ -284,6 +300,42 @@ export const visitorAttributions = mysqlTable(
   ],
 );
 
+export const FACEBOOK_COMMENT_STATUS_VALUES = [
+  "replied",
+  "skipped_self",
+  "skipped_spam",
+  "error",
+] as const;
+
+export type FacebookCommentStatus =
+  (typeof FACEBOOK_COMMENT_STATUS_VALUES)[number];
+
+export const facebookCommentLogs = mysqlTable(
+  "facebook_comment_logs",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    comment_id: varchar("comment_id", { length: 128 }).notNull(),
+    post_id: varchar("post_id", { length: 128 }),
+    parent_comment_id: varchar("parent_comment_id", { length: 128 }),
+    commenter_id: varchar("commenter_id", { length: 128 }).notNull(),
+    commenter_name: varchar("commenter_name", { length: 160 }),
+    comment_text: text("comment_text").notNull(),
+    public_reply_text: text("public_reply_text"),
+    public_reply_id: varchar("public_reply_id", { length: 128 }),
+    private_dm_sent: boolean("private_dm_sent").notNull().default(false),
+    private_dm_text: text("private_dm_text"),
+    status: varchar("status", { length: 32 })
+      .$type<FacebookCommentStatus>()
+      .notNull(),
+    error_message: text("error_message"),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("facebook_comment_logs_comment_id_uidx").on(table.comment_id),
+    index("facebook_comment_logs_created_idx").on(table.created_at),
+  ],
+);
+
 export type ProductRow = typeof products.$inferSelect;
 export type NewProductRow = typeof products.$inferInsert;
 export type OrderRow = typeof orders.$inferSelect;
@@ -300,3 +352,5 @@ export type WhatsappMediaRow = typeof whatsappMediaLibrary.$inferSelect;
 export type NewWhatsappMediaRow = typeof whatsappMediaLibrary.$inferInsert;
 export type VisitorAttributionRow = typeof visitorAttributions.$inferSelect;
 export type NewVisitorAttributionRow = typeof visitorAttributions.$inferInsert;
+export type FacebookCommentLogRow = typeof facebookCommentLogs.$inferSelect;
+export type NewFacebookCommentLogRow = typeof facebookCommentLogs.$inferInsert;

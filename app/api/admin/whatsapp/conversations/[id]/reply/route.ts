@@ -2,6 +2,8 @@ import { NextRequest } from "next/server";
 import { getAdminSession } from "@/lib/auth";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
 import { getWhatsAppConfig } from "@/lib/env";
+import { sendMessengerTextMessage } from "@/lib/facebook/client";
+import { getFacebookRuntimeConfig } from "@/lib/facebook/settings";
 import { whatsappReplySchema } from "@/lib/validation";
 import { sendWhatsAppTextMessage } from "@/lib/whatsapp/client";
 import {
@@ -60,25 +62,47 @@ export async function POST(
       );
     }
 
-    const { phoneNumberId, accessToken } = getWhatsAppConfig();
-    const sendRes = await sendWhatsAppTextMessage({
-      to: detail.conversation.wa_phone,
-      body: parsed.data.body,
-      phoneNumberId,
-      accessToken,
-    });
+    let outboundMessageId: string;
+    if (detail.conversation.channel === "messenger") {
+      const fbCfg = await getFacebookRuntimeConfig();
+      const psid =
+        detail.conversation.external_user_id ||
+        detail.conversation.wa_phone.replace(/^fb:/, "");
+      const fbRes = await sendMessengerTextMessage({
+        recipientPsid: psid,
+        text: parsed.data.body,
+        pageAccessToken: fbCfg.pageAccessToken,
+      });
+      if (!fbRes.ok) {
+        return jsonWithCors(
+          request,
+          { error: fbRes.error },
+          { status: fbRes.statusCode },
+        );
+      }
+      outboundMessageId = fbRes.messageId;
+    } else {
+      const { phoneNumberId, accessToken } = getWhatsAppConfig();
+      const sendRes = await sendWhatsAppTextMessage({
+        to: detail.conversation.wa_phone,
+        body: parsed.data.body,
+        phoneNumberId,
+        accessToken,
+      });
 
-    if (!sendRes.ok) {
-      return jsonWithCors(
-        request,
-        { error: sendRes.error },
-        { status: sendRes.statusCode },
-      );
+      if (!sendRes.ok) {
+        return jsonWithCors(
+          request,
+          { error: sendRes.error },
+          { status: sendRes.statusCode },
+        );
+      }
+      outboundMessageId = sendRes.waMessageId;
     }
 
     const message = await recordOutboundWhatsAppMessage({
       conversationId,
-      waMessageId: sendRes.waMessageId,
+      waMessageId: outboundMessageId,
       body: parsed.data.body,
     });
 

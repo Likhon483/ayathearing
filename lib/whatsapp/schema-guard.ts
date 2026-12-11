@@ -41,10 +41,12 @@ async function runSchemaEnsure(): Promise<void> {
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS \`whatsapp_conversations\` (
       \`id\` int AUTO_INCREMENT NOT NULL,
-      \`wa_phone\` varchar(20) NOT NULL,
+      \`channel\` varchar(24) NOT NULL DEFAULT 'whatsapp',
+      \`wa_phone\` varchar(64) NOT NULL,
+      \`external_user_id\` varchar(128),
       \`customer_name\` varchar(160),
       \`ctwa_clid\` varchar(255),
-      \`ad_id\` varchar(100),
+      \`ad_id\` varchar(128),
       \`headline\` varchar(255),
       \`last_message_at\` timestamp NOT NULL DEFAULT (now()),
       \`auto_order_id\` int,
@@ -52,9 +54,92 @@ async function runSchemaEnsure(): Promise<void> {
       \`created_at\` timestamp NOT NULL DEFAULT (now()),
       CONSTRAINT \`whatsapp_conversations_id\` PRIMARY KEY(\`id\`),
       CONSTRAINT \`whatsapp_conversations_wa_phone_uidx\` UNIQUE(\`wa_phone\`),
+      KEY \`whatsapp_conversations_channel_idx\` (\`channel\`, \`wa_phone\`),
       KEY \`whatsapp_conversations_last_msg_idx\` (\`last_message_at\`),
       KEY \`whatsapp_conversations_status_idx\` (\`status\`),
       CONSTRAINT \`whatsapp_conversations_auto_order_id_orders_id_fk\` FOREIGN KEY (\`auto_order_id\`) REFERENCES \`orders\`(\`id\`) ON DELETE SET NULL ON UPDATE NO ACTION
+    )
+  `);
+
+  const safeAlter = async (statement: ReturnType<typeof sql>) => {
+    try {
+      await db.execute(statement);
+    } catch (alterError) {
+      const code =
+        (alterError as { code?: unknown; cause?: { code?: unknown } })?.code ??
+        (alterError as { cause?: { code?: unknown } })?.cause?.code;
+      if (
+        code !== "ER_DUP_FIELDNAME" &&
+        code !== "ER_DUP_KEYNAME"
+      ) {
+        throw alterError;
+      }
+    }
+  };
+
+  const [colRows] = await db.execute(sql`
+    SELECT column_name, character_maximum_length
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'whatsapp_conversations'
+      AND column_name IN ('channel', 'external_user_id', 'wa_phone', 'ad_id')
+  `);
+  const convColMap = new Map<string, number>();
+  if (Array.isArray(colRows)) {
+    for (const r of colRows as Array<{
+      column_name?: string;
+      COLUMN_NAME?: string;
+      character_maximum_length?: number;
+      CHARACTER_MAXIMUM_LENGTH?: number;
+    }>) {
+      const name = String(r.column_name ?? r.COLUMN_NAME ?? "").toLowerCase();
+      const maxLen = Number(
+        r.character_maximum_length ?? r.CHARACTER_MAXIMUM_LENGTH ?? 0,
+      );
+      if (name) convColMap.set(name, maxLen);
+    }
+  }
+
+  if (!convColMap.has("channel")) {
+    await safeAlter(
+      sql`ALTER TABLE \`whatsapp_conversations\` ADD \`channel\` varchar(24) NOT NULL DEFAULT 'whatsapp'`,
+    );
+  }
+  if (!convColMap.has("external_user_id")) {
+    await safeAlter(
+      sql`ALTER TABLE \`whatsapp_conversations\` ADD \`external_user_id\` varchar(128)`,
+    );
+  }
+  if ((convColMap.get("wa_phone") ?? 64) < 64) {
+    await safeAlter(
+      sql`ALTER TABLE \`whatsapp_conversations\` MODIFY COLUMN \`wa_phone\` varchar(64) NOT NULL`,
+    );
+  }
+  if ((convColMap.get("ad_id") ?? 128) < 128) {
+    await safeAlter(
+      sql`ALTER TABLE \`whatsapp_conversations\` MODIFY COLUMN \`ad_id\` varchar(128)`,
+    );
+  }
+
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS \`facebook_comment_logs\` (
+      \`id\` int AUTO_INCREMENT NOT NULL,
+      \`comment_id\` varchar(128) NOT NULL,
+      \`post_id\` varchar(128),
+      \`parent_comment_id\` varchar(128),
+      \`commenter_id\` varchar(128) NOT NULL,
+      \`commenter_name\` varchar(160),
+      \`comment_text\` text NOT NULL,
+      \`public_reply_text\` text,
+      \`public_reply_id\` varchar(128),
+      \`private_dm_sent\` boolean NOT NULL DEFAULT false,
+      \`private_dm_text\` text,
+      \`status\` varchar(32) NOT NULL,
+      \`error_message\` text,
+      \`created_at\` timestamp NOT NULL DEFAULT (now()),
+      CONSTRAINT \`facebook_comment_logs_id\` PRIMARY KEY(\`id\`),
+      CONSTRAINT \`facebook_comment_logs_comment_id_uidx\` UNIQUE(\`comment_id\`),
+      INDEX \`facebook_comment_logs_created_idx\` (\`created_at\`)
     )
   `);
 

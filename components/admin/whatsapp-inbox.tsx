@@ -10,7 +10,9 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Megaphone,
+  MessageCircle,
   MessageSquare,
+  MessagesSquare,
   Phone,
   Plus,
   RefreshCw,
@@ -19,6 +21,7 @@ import {
   ShoppingBag,
   UserCheck,
 } from "lucide-react";
+import { FbCommentsModal } from "@/components/admin/fb-comments-modal";
 import {
   WhatsappMediaModal,
   type MediaVaultItem,
@@ -29,7 +32,7 @@ import {
   type WhatsappOrderPrefill,
 } from "@/components/admin/whatsapp-order-modal";
 import type { WhatsappConversationStatus } from "@/db/schema";
-import { normalizeBdPhone } from "@/lib/validation";
+import { normalizeAsciiDigits, normalizeBdPhone } from "@/lib/validation";
 import type {
   InboxConversationDetail,
   InboxConversationSummary,
@@ -42,8 +45,18 @@ interface WhatsappInboxProps {
   products: AdminProductOption[];
   initialAiAutoReply: AiAutoReplySettings;
   initialMediaItems?: MediaVaultItem[];
+  initialFacebookSettings?: {
+    messengerAiEnabled: boolean;
+    fbCommentAutoReplyEnabled: boolean;
+  };
   initialWarning?: string | null;
 }
+
+const CHANNEL_FILTERS: Array<{ value: string; label: string }> = [
+  { value: "all", label: "All Channels" },
+  { value: "whatsapp", label: "WhatsApp" },
+  { value: "messenger", label: "Messenger" },
+];
 
 const STATUS_FILTERS: Array<{ value: string; label: string }> = [
   { value: "all", label: "All" },
@@ -72,8 +85,32 @@ function formatChatTime(iso: string): string {
   }
 }
 
-function toDisplayPhone(waPhone: string): string {
+function toDisplayPhone(
+  waPhone: string,
+  channel?: string,
+  externalUserId?: string | null,
+): string {
+  if (channel === "messenger" || waPhone.startsWith("fb:")) {
+    return `FB PSID: ${externalUserId || waPhone.replace(/^fb:/, "")}`;
+  }
   return normalizeBdPhone(waPhone) ?? waPhone;
+}
+
+function extractPhoneFromChatMessages(msgs: InboxMessageItem[]): string {
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    const m = msgs[i];
+    if (!m || m.direction !== "inbound") continue;
+    const matches = normalizeAsciiDigits(m.body).match(
+      /(?:\+?88)?\s*01[3-9][\d\s\-().]{8,14}/g,
+    );
+    if (matches) {
+      for (const candidate of matches) {
+        const normalized = normalizeBdPhone(candidate);
+        if (normalized) return normalized;
+      }
+    }
+  }
+  return "";
 }
 
 export function WhatsappInbox({
@@ -81,9 +118,14 @@ export function WhatsappInbox({
   products,
   initialAiAutoReply,
   initialMediaItems = [],
+  initialFacebookSettings = {
+    messengerAiEnabled: true,
+    fbCommentAutoReplyEnabled: true,
+  },
   initialWarning = null,
 }: WhatsappInboxProps) {
   const [conversations, setConversations] = useState(initialConversations);
+  const [channelFilter, setChannelFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [loadingList, setLoadingList] = useState(false);
@@ -126,12 +168,26 @@ export function WhatsappInbox({
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [sendingMediaId, setSendingMediaId] = useState<number | null>(null);
 
+  const [messengerAiEnabled, setMessengerAiEnabled] = useState(
+    initialFacebookSettings.messengerAiEnabled,
+  );
+  const [fbCommentAutoReplyEnabled, setFbCommentAutoReplyEnabled] = useState(
+    initialFacebookSettings.fbCommentAutoReplyEnabled,
+  );
+  const [togglingFbKey, setTogglingFbKey] = useState<string | null>(null);
+  const [fbCommentsModalOpen, setFbCommentsModalOpen] = useState(false);
+
   const fetchConversations = useCallback(
-    async (nextStatus = statusFilter, nextSearch = searchQuery) => {
+    async (
+      nextStatus = statusFilter,
+      nextSearch = searchQuery,
+      nextChannel = channelFilter,
+    ) => {
       setLoadingList(true);
       try {
         const sp = new URLSearchParams();
         if (nextStatus !== "all") sp.set("status", nextStatus);
+        if (nextChannel !== "all") sp.set("channel", nextChannel);
         if (nextSearch.trim()) sp.set("q", nextSearch.trim());
 
         const res = await fetch(
@@ -148,7 +204,7 @@ export function WhatsappInbox({
         setLoadingList(false);
       }
     },
-    [statusFilter, searchQuery],
+    [statusFilter, searchQuery, channelFilter],
   );
 
   const fetchConversationDetail = useCallback(async (convId: number) => {
@@ -176,10 +232,10 @@ export function WhatsappInbox({
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void fetchConversations(statusFilter, searchQuery);
+      void fetchConversations(statusFilter, searchQuery, channelFilter);
     }, 250);
     return () => clearTimeout(timer);
-  }, [statusFilter, searchQuery, fetchConversations]);
+  }, [statusFilter, searchQuery, channelFilter, fetchConversations]);
 
   function handleSelectConversation(conv: InboxConversationSummary) {
     setSelectedId(conv.id);
@@ -346,17 +402,64 @@ export function WhatsappInbox({
     }
   }
 
+  async function handleToggleFacebookSetting(
+    field: "messengerAiEnabled" | "fbCommentAutoReplyEnabled",
+  ) {
+    setTogglingFbKey(field);
+    setFeedbackError(null);
+    const nextVal =
+      field === "messengerAiEnabled"
+        ? !messengerAiEnabled
+        : !fbCommentAutoReplyEnabled;
+    try {
+      const res = await fetch("/api/admin/facebook/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [field]: nextVal }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        messengerAiEnabled?: boolean;
+        fbCommentAutoReplyEnabled?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setFeedbackError(data.error ?? "Failed updating Facebook setting.");
+        return;
+      }
+      if (typeof data.messengerAiEnabled === "boolean") {
+        setMessengerAiEnabled(data.messengerAiEnabled);
+      }
+      if (typeof data.fbCommentAutoReplyEnabled === "boolean") {
+        setFbCommentAutoReplyEnabled(data.fbCommentAutoReplyEnabled);
+      }
+    } catch {
+      setFeedbackError("Network error updating Facebook setting.");
+    } finally {
+      setTogglingFbKey(null);
+    }
+  }
+
   function openCreateOrderFromChat() {
     if (!activeConversation) return;
-    const localPhone = toDisplayPhone(activeConversation.wa_phone);
+    const isMessenger = activeConversation.channel === "messenger";
+    const localPhone = isMessenger
+      ? extractPhoneFromChatMessages(messages)
+      : toDisplayPhone(activeConversation.wa_phone);
     setOrderPrefill({
       customerName: activeConversation.customer_name ?? "",
       phone: localPhone,
       fullAddress: "",
       ctwaClid: activeConversation.ctwa_clid ?? "",
       adId: activeConversation.ad_id ?? "",
-      utmSource: activeConversation.ctwa_clid ? "meta_ctwa" : "whatsapp",
-      utmMedium: "whatsapp",
+      utmSource: isMessenger
+        ? activeConversation.ad_id
+          ? "meta_ctm"
+          : "messenger"
+        : activeConversation.ctwa_clid
+          ? "meta_ctwa"
+          : "whatsapp",
+      utmMedium: isMessenger ? "messenger" : "whatsapp",
       note: activeConversation.headline
         ? `Ad: ${activeConversation.headline}`
         : "",
@@ -406,10 +509,10 @@ export function WhatsappInbox({
         <div>
           <h1 className="flex items-center gap-2 text-lg font-extrabold text-[#10334B] sm:text-xl">
             <MessageSquare className="h-5 w-5 text-[#138B89]" />
-            <span>WhatsApp Live Chat Inbox</span>
+            <span>Omnichannel Live Chat Inbox</span>
           </h1>
           <p className="mt-0.5 text-xs text-slate-600">
-            Meta Cloud API messages, Click-to-WhatsApp ad attribution (`ctwa_clid`), and AI COD order detection.
+            WhatsApp Cloud API, Facebook Messenger DM, and Page Comment leads with 4-step consultative sales AI.
           </p>
         </div>
 
@@ -426,7 +529,50 @@ export function WhatsappInbox({
             }`}
           >
             <Bot className="h-4 w-4" />
-            <span>AI Auto-Reply: {aiAutoReplyEnabled ? "ON" : "OFF"}</span>
+            <span>WhatsApp AI: {aiAutoReplyEnabled ? "ON" : "OFF"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleFacebookSetting("messengerAiEnabled")}
+            disabled={togglingFbKey !== null}
+            aria-pressed={messengerAiEnabled}
+            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition disabled:opacity-60 ${
+              messengerAiEnabled
+                ? "bg-blue-600 text-white shadow-xs hover:bg-blue-700"
+                : "border border-[#D4E2EA] bg-slate-100 text-slate-700 hover:bg-slate-200"
+            }`}
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span>Messenger AI: {messengerAiEnabled ? "ON" : "OFF"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void handleToggleFacebookSetting("fbCommentAutoReplyEnabled")
+            }
+            disabled={togglingFbKey !== null}
+            aria-pressed={fbCommentAutoReplyEnabled}
+            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition disabled:opacity-60 ${
+              fbCommentAutoReplyEnabled
+                ? "bg-indigo-600 text-white shadow-xs hover:bg-indigo-700"
+                : "border border-[#D4E2EA] bg-slate-100 text-slate-700 hover:bg-slate-200"
+            }`}
+          >
+            <MessagesSquare className="h-4 w-4" />
+            <span>
+              FB Comment Reply: {fbCommentAutoReplyEnabled ? "ON" : "OFF"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFbCommentsModalOpen(true)}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#D4E2EA] bg-white px-3.5 py-2 text-xs font-bold text-[#10334B] transition hover:bg-[#F3F8FA]"
+          >
+            <MessageCircle className="h-4 w-4 text-blue-600" />
+            <span>FB Comments</span>
           </button>
 
           <span
@@ -506,6 +652,30 @@ export function WhatsappInbox({
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {CHANNEL_FILTERS.map((tab) => {
+                const active = channelFilter === tab.value;
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    onClick={() => setChannelFilter(tab.value)}
+                    className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                      active
+                        ? tab.value === "messenger"
+                          ? "bg-blue-600 text-white"
+                          : tab.value === "whatsapp"
+                            ? "bg-emerald-600 text-white"
+                            : "bg-[#138B89] text-white"
+                        : "bg-[#F3F8FA] text-slate-600 hover:bg-[#E5EFF4]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
               {STATUS_FILTERS.map((tab) => {
                 const active = statusFilter === tab.value;
                 return (
@@ -534,7 +704,12 @@ export function WhatsappInbox({
             ) : (
               conversations.map((conv) => {
                 const isSelected = conv.id === selectedId;
-                const displayPhone = toDisplayPhone(conv.wa_phone);
+                const isMessenger = conv.channel === "messenger";
+                const displayPhone = toDisplayPhone(
+                  conv.wa_phone,
+                  conv.channel,
+                  conv.external_user_id,
+                );
                 return (
                   <button
                     key={conv.id}
@@ -564,6 +739,16 @@ export function WhatsappInbox({
                     </p>
 
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${
+                          isMessenger
+                            ? "bg-blue-50 text-blue-700 ring-blue-200"
+                            : "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                        }`}
+                      >
+                        {isMessenger ? "Messenger" : "WhatsApp"}
+                      </span>
+
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ring-1 ${CONVERSATION_STATUS_BADGE[conv.status]}`}
                       >
@@ -618,18 +803,48 @@ export function WhatsappInbox({
                     </button>
 
                     <div>
-                      <h2 className="text-base font-extrabold text-[#10334B]">
-                        {activeConversation.customer_name ||
-                          toDisplayPhone(activeConversation.wa_phone)}
+                      <h2 className="flex flex-wrap items-center gap-2 text-base font-extrabold text-[#10334B]">
+                        <span>
+                          {activeConversation.customer_name ||
+                            toDisplayPhone(
+                              activeConversation.wa_phone,
+                              activeConversation.channel,
+                              activeConversation.external_user_id,
+                            )}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ring-1 ${
+                            activeConversation.channel === "messenger"
+                              ? "bg-blue-50 text-blue-700 ring-blue-200"
+                              : "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                          }`}
+                        >
+                          {activeConversation.channel === "messenger"
+                            ? "Messenger"
+                            : "WhatsApp"}
+                        </span>
                       </h2>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                        <a
-                          href={`tel:${toDisplayPhone(activeConversation.wa_phone)}`}
-                          className="inline-flex items-center gap-1 font-semibold text-[#138B89] hover:underline"
-                        >
-                          <Phone className="h-3.5 w-3.5" />
-                          <span>{toDisplayPhone(activeConversation.wa_phone)}</span>
-                        </a>
+                        {activeConversation.channel === "messenger" ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-blue-700">
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            <span>
+                              {toDisplayPhone(
+                                activeConversation.wa_phone,
+                                activeConversation.channel,
+                                activeConversation.external_user_id,
+                              )}
+                            </span>
+                          </span>
+                        ) : (
+                          <a
+                            href={`tel:${toDisplayPhone(activeConversation.wa_phone)}`}
+                            className="inline-flex items-center gap-1 font-semibold text-[#138B89] hover:underline"
+                          >
+                            <Phone className="h-3.5 w-3.5" />
+                            <span>{toDisplayPhone(activeConversation.wa_phone)}</span>
+                          </a>
+                        )}
                         <span
                           className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ring-1 ${CONVERSATION_STATUS_BADGE[activeConversation.status]}`}
                         >
@@ -833,6 +1048,11 @@ export function WhatsappInbox({
         items={mediaItems}
         onClose={() => setMediaModalOpen(false)}
         onUpdated={(nextItems) => setMediaItems(nextItems)}
+      />
+
+      <FbCommentsModal
+        open={fbCommentsModalOpen}
+        onClose={() => setFbCommentsModalOpen(false)}
       />
     </div>
   );
