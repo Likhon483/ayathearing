@@ -9,7 +9,7 @@ This repository powers **AYAT Hearing Care** (`https://app.ayathearingcare.com`)
 ## Directory Structure
 - `db/schema.ts`: Authoritative Drizzle MySQL schema (`products`, `orders`, `order_status_history`, `admin_users`, `meta_event_outbox`).
 - `db/index.ts`: MySQL connection pool & Drizzle client (supports `DATABASE_URL` or discrete `DB_*` env vars, both remote MySQL and Hostinger `localhost:3306`).
-- `db/seed.ts`: Idempotent CLI seed for initial Super Admin (`ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD`) and flagship `j-886` product.
+- `db/seed.ts`: Idempotent CLI seed for initial Super Admin (`ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD`) and flagship `ayat-premium-hearing-aid` (`AYAT Premium Hearing Aid`) product.
 - `lib/cors.ts`: Centralized dynamic CORS header resolution from `ALLOWED_ORIGINS` + `OPTIONS` `204` preflight helper.
 - `lib/auth.ts`: `jose` HTTP-only JWT admin session signing/verification + `bcryptjs` password verification.
 - `lib/validation.ts`: Strict `zod` schemas, Bangladeshi phone normalization (`01XXXXXXXXX` for DB, `8801XXXXXXXXX` for Meta CAPI), and honeypot checks.

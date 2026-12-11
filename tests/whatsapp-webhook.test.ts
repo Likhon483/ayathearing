@@ -21,6 +21,7 @@ import {
   PROCESSING_LEASE_PREFIX,
 } from "../lib/meta/capi";
 import { createAdminOrder, type OrdersStore } from "../lib/orders";
+import { resolveProductLookupCandidates } from "../lib/products";
 import {
   AYAT_HUMAN_TEMPLATES,
   AYAT_TEMPLATE_CATEGORIES,
@@ -202,7 +203,11 @@ function createInMemoryOrderAndOutboxStores(product: ProductRow) {
       return false;
     },
     async findActiveProductBySlug(slug) {
-      return slug === product.slug ? product : null;
+      const { slugCandidates, lowerName } = resolveProductLookupCandidates(slug);
+      return slugCandidates.includes(product.slug) ||
+        product.name.toLowerCase() === lowerName
+        ? product
+        : null;
     },
     async createOrderWithOutbox({
       orderValues,
@@ -308,14 +313,14 @@ function createInMemoryOrderAndOutboxStores(product: ProductRow) {
 
 const SAMPLE_PRODUCT: ProductRow = {
   id: 1,
-  slug: "j-886",
-  name: "J-886 রিচার্জেবল হিয়ারিং ডিভাইস",
-  subtitle: "৩ মাসের রিপ্লেসমেন্ট ওয়ারেন্টি",
+  slug: "ayat-premium-hearing-aid",
+  name: "AYAT Premium Hearing Aid",
+  subtitle: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
   offer_price: 2490,
-  regular_price: 3600,
+  regular_price: 3690,
   delivery_charge: 0,
-  warranty_text: "৩ মাসের রিপ্লেসমেন্ট ওয়ারেন্টি",
-  delivery_time_text: "২–৪ কর্মদিবস",
+  warranty_text: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
+  delivery_time_text: "২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।",
   max_qty: 5,
   is_active: true,
   updated_at: new Date(),

@@ -30,7 +30,7 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
 
   var scriptEl = document.currentScript || document.querySelector('script[src*="ayat-connect.js"]');
   var apiBase = DEFAULT_API_BASE;
-  var productSlug = "j-886";
+  var productSlug = DEFAULT_CONTENT_ID;
   var trackingContentId = DEFAULT_CONTENT_ID;
   var whatsappChannelUrl = DEFAULT_WHATSAPP_CHANNEL_URL;
 
@@ -43,8 +43,12 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
     }
     var attrSlug = scriptEl.getAttribute("data-product");
     if (attrSlug && attrSlug.trim()) {
-      productSlug = attrSlug.trim().toLowerCase();
-      trackingContentId = productSlug;
+      productSlug = attrSlug.trim();
+      var normalizedAttr = productSlug.toLowerCase().replace(/\\s+/g, "-");
+      trackingContentId =
+        normalizedAttr === "ayat-premium-hearing-aid" || normalizedAttr === "j886"
+          ? DEFAULT_CONTENT_ID
+          : normalizedAttr;
     }
     var attrWhatsapp = scriptEl.getAttribute("data-whatsapp-channel");
     if (attrWhatsapp && /^https?:\\/\\//i.test(attrWhatsapp.trim())) {
@@ -407,10 +411,55 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
       return raw;
     }
 
+    function syncNameNodes(product, qty) {
+      var nameNodes = document.querySelectorAll('[data-ayat="name"]');
+      var deliverySuffix =
+        product.delivery_charge <= 0
+          ? "ডেলিভারি ফ্রি"
+          : "ডেলিভারি চার্জ " + formatBdt(product.delivery_charge);
+      for (var i = 0; i < nameNodes.length; i++) {
+        var node = nameNodes[i];
+        var existing = (node.textContent || "").trim();
+        if (
+          (typeof node.getAttribute === "function" &&
+            node.getAttribute("data-ayat-summary") === "1") ||
+          existing.indexOf("×") !== -1
+        ) {
+          if (typeof node.setAttribute === "function") {
+            node.setAttribute("data-ayat-summary", "1");
+          }
+          node.textContent =
+            product.name + " × " + toBangla(qty) + " (" + deliverySuffix + ")";
+        } else {
+          node.textContent = product.name;
+        }
+      }
+    }
+
+    function syncWarrantyNodes(warrantyText) {
+      var nodes = document.querySelectorAll('[data-ayat="warranty"]');
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        var existing = (node.textContent || "").trim();
+        var target = String(warrantyText || "");
+        if (existing && !/^[০-৯0-9]/.test(existing)) {
+          // index.html places standalone "৩" above "মাস গ্যারান্টি"; prevent "৩ ৩..." duplication
+          if (/গ্যারান্টি|ওয়ারেন্টি|ওয়ারেন্টি/.test(existing) && existing.length <= 24) {
+            node.textContent = existing.replace(/ওয়ারেন্টি|ওয়ারেন্টি/g, "গ্যারান্টি");
+          } else {
+            node.textContent = target.replace(/^[০-৯0-9]+\\s*/, "");
+          }
+        } else {
+          node.textContent = target;
+        }
+      }
+    }
+
     function updateTotal() {
       if (!state.product) return;
       var qty = getQty();
       var total = state.product.offer_price * qty + state.product.delivery_charge;
+      syncNameNodes(state.product, qty);
       setTextAll('[data-ayat="total"]', formatBdt(total));
       var qtyLabel = document.getElementById("ayat-qty-label");
       if (qtyLabel) {
@@ -420,15 +469,19 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
 
     function applyProduct(product) {
       state.product = product;
-      setTextAll('[data-ayat="name"]', product.name);
+      if (product.slug) {
+        productSlug = product.slug;
+      }
       setTextAll('[data-ayat="subtitle"]', product.subtitle);
       setTextAll('[data-ayat="price"]', formatBdt(product.offer_price));
       setTextAll('[data-ayat="regular-price"]', formatBdt(product.regular_price));
       setTextAll(
         '[data-ayat="delivery"]',
-        product.delivery_charge <= 0 ? "ফ্রি" : formatBdt(product.delivery_charge)
+        product.delivery_charge <= 0
+          ? "ফ্রি ডেলিভারি, সারাদেশে"
+          : formatBdt(product.delivery_charge)
       );
-      setTextAll('[data-ayat="warranty"]', product.warranty_text);
+      syncWarrantyNodes(product.warranty_text);
       setTextAll('[data-ayat="delivery-time"]', product.delivery_time_text);
 
       if (qtyInput && product.max_qty) {

@@ -84,7 +84,7 @@ export default function PrivacyPolicyPage() {
                   <strong>Customer Name (গ্রাহকের নাম):</strong> অর্ডার কনফার্মেশন এবং ডেলিভারি ইনভয়েস প্রস্তুত করার জন্য।
                 </li>
                 <li>
-                  <strong>Mobile Phone Number (মোবাইল নম্বর):</strong> অর্ডার যাচাই, কুরিয়ার ডেলিভারি আপডেট এবং ওয়ারেন্টি সাপোর্টের জন্য।
+                  <strong>Mobile Phone Number (মোবাইল নম্বর):</strong> অর্ডার যাচাই, কুরিয়ার ডেলিভারি আপডেট এবং রিপ্লেসমেন্ট গ্যারান্টি সাপোর্টের জন্য।
                 </li>
                 <li>
                   <strong>Delivery Address (ডেলিভারি ঠিকানা):</strong> বাংলাদেশের যেকোনো প্রান্তে আপনার বাসা বা অফিসে পণ্য পৌঁছে দেওয়ার জন্য।

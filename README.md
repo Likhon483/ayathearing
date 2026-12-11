@@ -88,17 +88,17 @@ curl -sS -X POST "https://app.ayathearingcare.com/api/cron/retry-meta" \
 Add the following single script tag before `</body>` on any static HTML landing page:
 
 ```html
-<script src="https://app.ayathearingcare.com/ayat-connect.js" data-product="j-886" defer></script>
+<script src="https://app.ayathearingcare.com/ayat-connect.js" data-product="AYAT Premium Hearing Aid" defer></script>
 ```
 
 ### Supported `data-ayat` Live Sync Elements
-- `data-ayat="name"` — Live product title
+- `data-ayat="name"` — Live product title (preserves `AYAT Premium Hearing Aid × ১ (ডেলিভারি ফ্রি)` summary format)
 - `data-ayat="subtitle"` — Product subtitle
 - `data-ayat="price"` — Offer price in Bengali numerals (`৳২,৪৯০`)
-- `data-ayat="regular-price"` — Regular price in Bengali numerals (`৳৩,৬০০`)
-- `data-ayat="delivery"` — `ফ্রি` when `0`, or formatted charge
-- `data-ayat="warranty"` — Warranty text
-- `data-ayat="delivery-time"` — Delivery timeframe text
+- `data-ayat="regular-price"` — Regular price in Bengali numerals (`৳৩,৬৯০`)
+- `data-ayat="delivery"` — `ফ্রি ডেলিভারি, সারাদেশে` when `0`, or formatted charge
+- `data-ayat="warranty"` — Guarantee label (`৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি`)
+- `data-ayat="delivery-time"` — Delivery timeframe text (`২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।`)
 - `data-ayat="total"` — Live COD total synced with `#ayat-order-form [name="quantity"]`
 
 ### Required Form Markup (`#ayat-order-form`)

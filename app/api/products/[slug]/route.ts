@@ -1,8 +1,6 @@
 import { NextRequest } from "next/server";
-import { and, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { products } from "@/db/schema";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
+import { findActiveProductBySlugOrAlias } from "@/lib/products";
 
 export const dynamic = "force-dynamic";
 
@@ -16,33 +14,23 @@ export async function GET(
 ) {
   try {
     const { slug } = await context.params;
-    const normalizedSlug = slug.trim().toLowerCase();
+    let decodedSlug = slug;
+    try {
+      decodedSlug = decodeURIComponent(slug);
+    } catch {
+      decodedSlug = slug;
+    }
 
-    if (!normalizedSlug || !/^[a-z0-9-]+$/.test(normalizedSlug)) {
+    const cleanSlug = decodedSlug.trim();
+    if (!cleanSlug || /[<>`]/.test(cleanSlug)) {
       return jsonWithCors(
         request,
-        { error: "Invalid product slug." },
+        { error: "Invalid product identifier." },
         { status: 400 },
       );
     }
 
-    const rows = await db
-      .select({
-        slug: products.slug,
-        name: products.name,
-        subtitle: products.subtitle,
-        offer_price: products.offer_price,
-        regular_price: products.regular_price,
-        delivery_charge: products.delivery_charge,
-        warranty_text: products.warranty_text,
-        delivery_time_text: products.delivery_time_text,
-        max_qty: products.max_qty,
-      })
-      .from(products)
-      .where(and(eq(products.slug, normalizedSlug), eq(products.is_active, true)))
-      .limit(1);
-
-    const product = rows[0];
+    const product = await findActiveProductBySlugOrAlias(cleanSlug);
     if (!product) {
       return jsonWithCors(
         request,
@@ -54,7 +42,15 @@ export async function GET(
     return jsonWithCors(
       request,
       {
-        ...product,
+        slug: product.slug,
+        name: product.name,
+        subtitle: product.subtitle,
+        offer_price: product.offer_price,
+        regular_price: product.regular_price,
+        delivery_charge: product.delivery_charge,
+        warranty_text: product.warranty_text,
+        delivery_time_text: product.delivery_time_text,
+        max_qty: product.max_qty,
         currency: "BDT",
       },
       {

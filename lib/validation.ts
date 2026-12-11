@@ -84,8 +84,8 @@ export const createOrderSchema = z.object({
     .string()
     .trim()
     .min(1, "পণ্য নির্বাচন করুন।")
-    .max(120)
-    .regex(/^[a-z0-9-]+$/i, "অবৈধ প্রোডাক্ট স্লাগ।"),
+    .max(160)
+    .regex(/^[^<>`]+$/, "অবৈধ প্রোডাক্ট স্লাগ।"),
   customer_name: z
     .string()
     .trim()
@@ -141,7 +141,7 @@ export const createOrderSchema = z.object({
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 
 export const createAdminOrderSchema = z.object({
-  product_slug: z.string().trim().min(1, "Please select a product.").max(120),
+  product_slug: z.string().trim().min(1, "Please select a product.").max(160),
   customer_name: z
     .string()
     .trim()

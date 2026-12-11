@@ -6,9 +6,12 @@ import {
   Code2,
   Copy,
   Edit3,
+  Image as ImageIcon,
   Package,
   Plus,
   Power,
+  Send,
+  Trash2,
   X,
 } from "lucide-react";
 import { formatBdtBangla, formatBdtEnglish } from "@/lib/format";
@@ -30,7 +33,9 @@ export interface AdminProductItem {
 
 interface ProductsManagerProps {
   initialProducts: AdminProductItem[];
+  initialGalleries?: Record<string, string[]>;
   appUrl: string;
+  storeUrl?: string;
 }
 
 interface ProductFormState {
@@ -51,19 +56,28 @@ const EMPTY_FORM: ProductFormState = {
   name: "",
   subtitle: "",
   offer_price: "2490",
-  regular_price: "3600",
+  regular_price: "3690",
   delivery_charge: "0",
-  warranty_text: "৩ মাসের রিপ্লেসমেন্ট ওয়ারেন্টি",
-  delivery_time_text: "ঢাকায় ২৪–৪৮ ঘণ্টা, সারাদেশে ২–৪ কর্মদিবস",
+  warranty_text: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
+  delivery_time_text: "২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।",
   max_qty: "5",
   is_active: true,
 };
 
 export function ProductsManager({
   initialProducts,
+  initialGalleries = {},
   appUrl,
+  storeUrl = "https://ayathearingcare.com",
 }: ProductsManagerProps) {
   const [products, setProducts] = useState<AdminProductItem[]>(initialProducts);
+  const [galleries, setGalleries] =
+    useState<Record<string, string[]>>(initialGalleries);
+  const [newImageInputs, setNewImageInputs] = useState<Record<string, string>>(
+    {},
+  );
+  const [galleryBusySlug, setGalleryBusySlug] = useState<string | null>(null);
+  const [galleryFeedback, setGalleryFeedback] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<AdminProductItem | null>(
     null,
   );
@@ -183,8 +197,89 @@ export function ProductsManager({
   }
 
   const scriptSnippet = scriptModalSlug
-    ? `<script src="${appUrl}/ayat-connect.js" data-product="${scriptModalSlug}" defer></script>`
+    ? `<script src="${appUrl}/ayat-connect.js" data-product="${
+        scriptModalSlug === "ayat-premium-hearing-aid" ||
+        scriptModalSlug === "j-886"
+          ? "AYAT Premium Hearing Aid"
+          : scriptModalSlug
+      }" defer></script>`
     : "";
+
+  async function saveGalleryForSlug(slug: string, nextImages: string[]) {
+    setGalleryBusySlug(slug);
+    setGalleryFeedback(null);
+    try {
+      const res = await fetch("/api/admin/products/gallery", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug, images: nextImages }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        images?: string[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setGalleryFeedback(data.error ?? "Failed updating slider gallery.");
+        return;
+      }
+      setGalleries((prev) => ({
+        ...prev,
+        [slug]: data.images ?? nextImages,
+      }));
+      setGalleryFeedback(`Saved ${nextImages.length} slider images for ${slug}.`);
+    } finally {
+      setGalleryBusySlug(null);
+    }
+  }
+
+  async function handleAddGalleryImage(slug: string, rawInput?: string) {
+    const candidate = (rawInput ?? newImageInputs[slug] ?? "").trim();
+    if (!candidate) return;
+    const base = storeUrl.replace(/\/+$/, "");
+    const resolved = /^https?:\/\//i.test(candidate)
+      ? candidate
+      : `${base}/${candidate.replace(/^\/+/, "").startsWith("images/") ? candidate.replace(/^\/+/, "") : `images/${candidate.replace(/^\/+/, "")}`}`;
+    const current = galleries[slug] ?? [];
+    if (current.includes(resolved)) return;
+    const next = [...current, resolved];
+    setNewImageInputs((prev) => ({ ...prev, [slug]: "" }));
+    await saveGalleryForSlug(slug, next);
+  }
+
+  async function handleRemoveGalleryImage(slug: string, imgUrl: string) {
+    const current = galleries[slug] ?? [];
+    await saveGalleryForSlug(
+      slug,
+      current.filter((u) => u !== imgUrl),
+    );
+  }
+
+  async function handleSyncImageToMediaVault(
+    productName: string,
+    imgUrl: string,
+    index: number,
+  ) {
+    setGalleryFeedback(null);
+    const res = await fetch("/api/admin/products/gallery", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: `${productName} ছবি ${index + 1}`,
+        imageUrl: imgUrl,
+        caption: `${productName} — আসল প্রোডাক্ট ছবি`,
+        autoSendTrigger: "photo",
+      }),
+    });
+    const data = (await res.json()) as { ok?: boolean; error?: string };
+    if (!res.ok || !data.ok) {
+      setGalleryFeedback(data.error ?? "Failed syncing image to Media Vault.");
+      return;
+    }
+    setGalleryFeedback(
+      `Synced slider image #${index + 1} (${imgUrl.split("/").pop()}) to Inbox Media Vault.`,
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -206,6 +301,12 @@ export function ProductsManager({
           <span>Add Product</span>
         </button>
       </div>
+
+      {galleryFeedback && (
+        <div className="rounded-xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-semibold text-[#0F766E]">
+          {galleryFeedback}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {products.map((product) => (
@@ -283,12 +384,101 @@ export function ProductsManager({
 
               <div className="mt-3 space-y-1 text-xs text-slate-600">
                 <div>
-                  <span className="font-semibold text-[#10334B]">Warranty:</span>{" "}
+                  <span className="font-semibold text-[#10334B]">Guarantee:</span>{" "}
                   {product.warranty_text}
                 </div>
                 <div>
                   <span className="font-semibold text-[#10334B]">Delivery Time:</span>{" "}
                   {product.delivery_time_text}
+                </div>
+              </div>
+
+              {/* Slider Images & Media Vault Sync */}
+              <div className="mt-4 rounded-xl border border-[#DCE8EE] bg-[#F8FBFD] p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold text-[#10334B]">
+                    <ImageIcon className="h-3.5 w-3.5 text-[#138B89]" />
+                    <span>
+                      Slider Gallery ({(galleries[product.slug] ?? []).length}{" "}
+                      images, incl. product-image-6.webp)
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={galleryBusySlug === product.slug}
+                    onClick={() =>
+                      void handleAddGalleryImage(
+                        product.slug,
+                        "product-image-6.webp",
+                      )
+                    }
+                    className="rounded-lg border border-[#CBE0EB] bg-white px-2 py-1 text-[11px] font-bold text-[#10334B] hover:bg-[#E6F4F3]"
+                  >
+                    + product-image-6.webp
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {(galleries[product.slug] ?? []).map((imgUrl, idx) => (
+                    <div
+                      key={`${product.slug}-img-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+                    >
+                      <span className="truncate font-mono text-slate-700">
+                        {idx + 1}. {imgUrl}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleSyncImageToMediaVault(
+                              product.name,
+                              imgUrl,
+                              idx,
+                            )
+                          }
+                          title="Add this slider image to Inbox Media Vault"
+                          className="inline-flex items-center gap-1 rounded bg-[#E6F4F3] px-2 py-1 text-[10px] font-bold text-[#0E6E6C] hover:bg-[#D1ECEA]"
+                        >
+                          <Send className="h-2.5 w-2.5" />
+                          <span>Vault</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleRemoveGalleryImage(product.slug, imgUrl)
+                          }
+                          aria-label={`Remove image ${idx + 1}`}
+                          className="rounded p-1 text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-2 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newImageInputs[product.slug] ?? ""}
+                    onChange={(e) =>
+                      setNewImageInputs((prev) => ({
+                        ...prev,
+                        [product.slug]: e.target.value,
+                      }))
+                    }
+                    placeholder="product-image-6.webp or https://..."
+                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-[#10334B] outline-none focus:border-[#138B89]"
+                  />
+                  <button
+                    type="button"
+                    disabled={galleryBusySlug === product.slug}
+                    onClick={() => void handleAddGalleryImage(product.slug)}
+                    className="shrink-0 rounded-lg bg-[#138B89] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0F716F]"
+                  >
+                    Add
+                  </button>
                 </div>
               </div>
             </div>
@@ -361,7 +551,7 @@ export function ProductsManager({
                     required
                     value={form.slug}
                     onChange={(e) => setForm({ ...form, slug: e.target.value })}
-                    placeholder="e.g. j-886"
+                    placeholder="e.g. ayat-premium-hearing-aid"
                     className="w-full rounded-xl border border-slate-200 bg-[#F3F8FA] px-3 py-2 font-mono text-sm text-[#10334B] outline-none focus:border-[#138B89] focus:bg-white"
                   />
                 </div>
@@ -586,7 +776,9 @@ export function ProductsManager({
                       <td className="px-3 py-2 font-mono text-[#10334B]">
                         data-ayat=&quot;name&quot;
                       </td>
-                      <td className="px-3 py-2">Product title from MySQL</td>
+                      <td className="px-3 py-2">
+                        Product title (auto-keeps <code>AYAT Premium Hearing Aid × ১ (ডেলিভারি ফ্রি)</code> on summary lines)
+                      </td>
                     </tr>
                     <tr>
                       <td className="px-3 py-2 font-mono text-[#10334B]">
@@ -598,25 +790,25 @@ export function ProductsManager({
                       <td className="px-3 py-2 font-mono text-[#10334B]">
                         data-ayat=&quot;regular-price&quot;
                       </td>
-                      <td className="px-3 py-2">Regular price in Bangla (e.g., ৳৩,৬০০)</td>
+                      <td className="px-3 py-2">Regular price in Bangla (e.g., ৳৩,৬৯০)</td>
                     </tr>
                     <tr>
                       <td className="px-3 py-2 font-mono text-[#10334B]">
                         data-ayat=&quot;delivery&quot;
                       </td>
-                      <td className="px-3 py-2">ফ্রি or formatted delivery charge</td>
+                      <td className="px-3 py-2">ফ্রি ডেলিভারি, সারাদেশে or formatted delivery charge</td>
                     </tr>
                     <tr>
                       <td className="px-3 py-2 font-mono text-[#10334B]">
                         data-ayat=&quot;warranty&quot;
                       </td>
-                      <td className="px-3 py-2">Warranty text</td>
+                      <td className="px-3 py-2">Guarantee label (safe against double &quot;৩ ৩&quot; when placed below ৩)</td>
                     </tr>
                     <tr>
                       <td className="px-3 py-2 font-mono text-[#10334B]">
                         data-ayat=&quot;delivery-time&quot;
                       </td>
-                      <td className="px-3 py-2">Estimated delivery timeframe</td>
+                      <td className="px-3 py-2">২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।</td>
                     </tr>
                     <tr>
                       <td className="px-3 py-2 font-mono text-[#10334B]">

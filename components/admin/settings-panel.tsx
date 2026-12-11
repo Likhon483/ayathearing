@@ -485,9 +485,9 @@ export function SettingsPanel({
         </pre>
 
         <p className="mt-3 text-xs text-slate-600">
-          Optional COD form product binding:{" "}
+          Product-bound script tag:{" "}
           <code className="rounded bg-[#F3F8FA] px-1.5 py-0.5 font-mono text-[11px] text-[#10334B]">
-            {`<script src="${appUrl}/ayat-connect.js" data-product="j-886" defer></script>`}
+            {`<script src="${appUrl}/ayat-connect.js" data-product="AYAT Premium Hearing Aid" defer></script>`}
           </code>
         </p>
       </div>

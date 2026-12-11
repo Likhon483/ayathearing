@@ -35,7 +35,7 @@ test.after(async () => {
 
 const SAMPLE_PRODUCTS: ActiveProductSummary[] = [
   {
-    slug: "j-886",
+    slug: "ayat-premium-hearing-aid",
     name: "AYAT Premium Hearing Aid",
     subtitle: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
     offer_price: 2490,

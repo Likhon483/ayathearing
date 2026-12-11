@@ -11,6 +11,7 @@ import {
 } from "@/db/schema";
 import { lookupVisitorAttribution } from "@/lib/meta/attribution";
 import { buildMetaPurchasePayload } from "@/lib/meta/capi";
+import { findActiveProductBySlugOrAlias } from "@/lib/products";
 import { toBanglaDigits } from "@/lib/format";
 import {
   type CreateAdminOrderInput,
@@ -100,12 +101,7 @@ const drizzleOrdersStore: OrdersStore = {
   },
 
   async findActiveProductBySlug(slug) {
-    const rows = await db
-      .select()
-      .from(products)
-      .where(and(eq(products.slug, slug), eq(products.is_active, true)))
-      .limit(1);
-    return rows[0] ?? null;
+    return findActiveProductBySlugOrAlias(slug);
   },
 
   async createOrderWithOutbox({

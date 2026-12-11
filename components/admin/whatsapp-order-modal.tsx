@@ -43,7 +43,9 @@ export function WhatsappOrderModal({
   const [customerName, setCustomerName] = useState("");
   const [phone, setPhone] = useState("");
   const [fullAddress, setFullAddress] = useState("");
-  const [productSlug, setProductSlug] = useState(defaultProduct?.slug ?? "j-886");
+  const [productSlug, setProductSlug] = useState(
+    defaultProduct?.slug ?? "ayat-premium-hearing-aid",
+  );
   const [quantity, setQuantity] = useState(1);
   const [deliveryCharge, setDeliveryCharge] = useState(
     String(defaultProduct?.delivery_charge ?? 0),
@@ -110,7 +112,7 @@ export function WhatsappOrderModal({
     setCustomerName("");
     setPhone("");
     setFullAddress("");
-    setProductSlug(defaultProduct?.slug ?? "j-886");
+    setProductSlug(defaultProduct?.slug ?? "ayat-premium-hearing-aid");
     setQuantity(1);
     setDeliveryCharge(String(defaultProduct?.delivery_charge ?? 0));
     setDiscountAmount("0");

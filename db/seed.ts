@@ -47,36 +47,59 @@ async function seed(): Promise<void> {
   }
 
   const flagshipProduct = {
-    slug: "j-886",
-    name: "J-886 রিচার্জেবল হিয়ারিং ডিভাইস",
-    subtitle: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি · ঢাকায় ২৪–৪৮ ঘণ্টা, সারাদেশে ২–৪ কর্মদিবস",
+    slug: "ayat-premium-hearing-aid",
+    name: "AYAT Premium Hearing Aid",
+    subtitle:
+      "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি · ২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।",
     offer_price: 2490,
-    regular_price: 3600,
+    regular_price: 3690,
     delivery_charge: 0,
-    warranty_text: "৩ মাসের রিপ্লেসমেন্ট ওয়ারেন্টি",
-    delivery_time_text: "ঢাকায় ২৪–৪৮ ঘণ্টা, সারাদেশে ২–৪ কর্মদিবস",
+    warranty_text: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
+    delivery_time_text: "২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।",
     max_qty: 5,
     is_active: true,
   };
 
-  await db
-    .insert(products)
-    .values(flagshipProduct)
-    .onDuplicateKeyUpdate({
-      set: {
-        name: flagshipProduct.name,
-        subtitle: flagshipProduct.subtitle,
-        offer_price: flagshipProduct.offer_price,
-        regular_price: flagshipProduct.regular_price,
-        delivery_charge: flagshipProduct.delivery_charge,
-        warranty_text: flagshipProduct.warranty_text,
-        delivery_time_text: flagshipProduct.delivery_time_text,
-        max_qty: flagshipProduct.max_qty,
-        is_active: flagshipProduct.is_active,
-      },
-    });
+  // Migrate legacy j-886 row in place when present so existing orders stay linked
+  const [legacyProduct] = await db
+    .select({ id: products.id })
+    .from(products)
+    .where(eq(products.slug, "j-886"))
+    .limit(1);
 
-  console.log(`[seed] Upserted flagship product: ${flagshipProduct.slug}`);
+  const [canonicalProduct] = await db
+    .select({ id: products.id })
+    .from(products)
+    .where(eq(products.slug, flagshipProduct.slug))
+    .limit(1);
+
+  if (legacyProduct && !canonicalProduct) {
+    await db
+      .update(products)
+      .set(flagshipProduct)
+      .where(eq(products.id, legacyProduct.id));
+    console.log(
+      `[seed] Renamed legacy j-886 product (id=${legacyProduct.id}) to ${flagshipProduct.slug}`,
+    );
+  } else {
+    await db
+      .insert(products)
+      .values(flagshipProduct)
+      .onDuplicateKeyUpdate({
+        set: {
+          name: flagshipProduct.name,
+          subtitle: flagshipProduct.subtitle,
+          offer_price: flagshipProduct.offer_price,
+          regular_price: flagshipProduct.regular_price,
+          delivery_charge: flagshipProduct.delivery_charge,
+          warranty_text: flagshipProduct.warranty_text,
+          delivery_time_text: flagshipProduct.delivery_time_text,
+          max_qty: flagshipProduct.max_qty,
+          is_active: flagshipProduct.is_active,
+        },
+      });
+    console.log(`[seed] Upserted flagship product: ${flagshipProduct.slug}`);
+  }
 }
 
 seed()

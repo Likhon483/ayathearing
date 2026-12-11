@@ -12,6 +12,10 @@ import {
   clearMetaTrackDedupeCache,
   handleMetaTrackPost,
 } from "../lib/meta/track";
+import {
+  getDefaultProductGalleryUrls,
+  resolveProductLookupCandidates,
+} from "../lib/products";
 import { GET as getConnectorScript } from "../app/ayat-connect.js/route";
 import { getPool } from "../db";
 import type { OrderRow, ProductRow } from "../db/schema";
@@ -595,7 +599,11 @@ function createMockOrdersStore() {
       );
     },
     async findActiveProductBySlug(slug) {
-      return slug === mockProduct.slug ? mockProduct : null;
+      const { slugCandidates, lowerName } = resolveProductLookupCandidates(slug);
+      return slugCandidates.includes(mockProduct.slug) ||
+        mockProduct.name.toLowerCase() === lowerName
+        ? mockProduct
+        : null;
     },
     async createOrderWithOutbox({
       orderValues,
@@ -1331,4 +1339,170 @@ test("/api/meta/track CORS preflight, deduplication, attribution save, and ayat-
       (p) => p.eventName === "Lead" && p.phone === "01911223344",
     ),
   );
+});
+
+test("Flexible product matching (AYAT Premium Hearing Aid, ayat-premium-hearing-aid, j-886), data-ayat summary/warranty sync, and slider gallery defaults", async () => {
+  // 1) Zod validation accepts full display name "AYAT Premium Hearing Aid" without returning "অবৈধ প্রোডাক্ট স্লাগ।"
+  for (const slugOrName of [
+    "AYAT Premium Hearing Aid",
+    "ayat-premium-hearing-aid",
+    "j-886",
+  ]) {
+    const parsed = createOrderSchema.safeParse({
+      product_slug: slugOrName,
+      customer_name: "করিম উদ্দিন",
+      phone: "01712345678",
+      full_address: "মিরপুর ১০, ঢাকা",
+    });
+    assert.equal(parsed.success, true, `Failed for ${slugOrName}`);
+
+    const resolved = resolveProductLookupCandidates(slugOrName);
+    assert.ok(resolved.slugCandidates.includes("ayat-premium-hearing-aid"));
+    assert.ok(resolved.slugCandidates.includes("j-886"));
+  }
+
+  // 2) Gallery defaults include product-image-6.webp
+  const gallery = getDefaultProductGalleryUrls("https://ayathearingcare.com");
+  assert.equal(gallery.length, 6);
+  assert.equal(
+    gallery[5],
+    "https://ayathearingcare.com/images/product-image-6.webp",
+  );
+
+  // 3) ayat-connect.js with data-product="AYAT Premium Hearing Aid":
+  //    preserves "AYAT Premium Hearing Aid × ১ (ডেলিভারি ফ্রি)" summary format,
+  //    prevents double "৩ ৩..." on [data-ayat="warranty"] = "মাস গ্যারান্টি",
+  //    sets delivery = "ফ্রি ডেলিভারি, সারাদেশে", regular-price = "৳৩,৬৯০",
+  //    and submits order using resolved product slug
+  const scriptRes = await getConnectorScript(
+    new NextRequest("https://app.ayathearingcare.com/ayat-connect.js"),
+  );
+  const scriptCode = await scriptRes.text();
+
+  const summaryNode = {
+    textContent: "AYAT Premium Hearing Aid × ১ (ডেলিভারি ফ্রি)",
+    attrs: {} as Record<string, string>,
+    getAttribute(k: string) {
+      return this.attrs[k] ?? null;
+    },
+    setAttribute(k: string, v: string) {
+      this.attrs[k] = v;
+    },
+  };
+  const warrantyNode = { textContent: "মাস গ্যারান্টি" };
+  const deliveryNode = { textContent: "" };
+  const regularPriceNode = { textContent: "" };
+  const priceNode = { textContent: "" };
+  const totalNode = { textContent: "" };
+  const deliveryTimeNode = { textContent: "" };
+
+  const lsMap = new Map<string, string>();
+  const cookieJar = new Map<string, string>();
+  let requestedProductUrl = "";
+
+  const domDoc = {
+    readyState: "complete",
+    get cookie() {
+      return Array.from(cookieJar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+    },
+    set cookie(raw: string) {
+      const pair = raw.split(";")[0] ?? "";
+      const eq = pair.indexOf("=");
+      if (eq > 0) cookieJar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+    },
+    documentElement: { scrollTop: 0, clientHeight: 800, scrollHeight: 2000 },
+    body: { scrollTop: 0, scrollHeight: 2000 },
+    currentScript: {
+      src: "https://app.ayathearingcare.com/ayat-connect.js",
+      getAttribute(attr: string) {
+        if (attr === "data-product") return "AYAT Premium Hearing Aid";
+        return null;
+      },
+    },
+    querySelector() {
+      return null;
+    },
+    querySelectorAll(selector: string) {
+      if (selector === '[data-ayat="name"]' || selector === '[data-ayat-summary="1"]') {
+        return [summaryNode];
+      }
+      if (selector === '[data-ayat="warranty"]') return [warrantyNode];
+      if (selector === '[data-ayat="delivery"]') return [deliveryNode];
+      if (selector === '[data-ayat="regular-price"]') return [regularPriceNode];
+      if (selector === '[data-ayat="price"]') return [priceNode];
+      if (selector === '[data-ayat="total"]') return [totalNode];
+      if (selector === '[data-ayat="delivery-time"]') return [deliveryTimeNode];
+      return [];
+    },
+    getElementById() {
+      return null;
+    },
+    addEventListener() {},
+  };
+
+  const domWin: Record<string, unknown> = {
+    location: { href: "https://ayathearingcare.com/", search: "" },
+    scrollY: 0,
+    innerHeight: 800,
+    crypto: { randomUUID: () => "flex-uuid-1234" },
+    localStorage: {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => lsMap.set(k, v),
+      removeItem: (k: string) => lsMap.delete(k),
+    },
+    addEventListener() {},
+    fbq() {},
+  };
+
+  const ctx = vm.createContext({
+    window: domWin,
+    document: domDoc,
+    fetch: async (url: string) => {
+      if (url.includes("/api/products/")) {
+        requestedProductUrl = url;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            slug: "ayat-premium-hearing-aid",
+            name: "AYAT Premium Hearing Aid",
+            subtitle: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
+            offer_price: 2490,
+            regular_price: 3690,
+            delivery_charge: 0,
+            warranty_text: "৩ মাসের রিপ্লেসমেন্ট গ্যারান্টি",
+            delivery_time_text: "২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।",
+            max_qty: 5,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true }),
+      };
+    },
+    URL,
+    URLSearchParams,
+    setTimeout,
+  });
+
+  vm.runInContext(scriptCode, ctx);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.ok(
+    requestedProductUrl.includes("/api/products/AYAT%20Premium%20Hearing%20Aid"),
+  );
+  assert.equal(
+    summaryNode.textContent,
+    "AYAT Premium Hearing Aid × ১ (ডেলিভারি ফ্রি)",
+  );
+  assert.equal(warrantyNode.textContent, "মাস গ্যারান্টি");
+  assert.equal(deliveryNode.textContent, "ফ্রি ডেলিভারি, সারাদেশে");
+  assert.equal(regularPriceNode.textContent, "৳৩,৬৯০");
+  assert.equal(priceNode.textContent, "৳২,৪৯০");
+  assert.equal(totalNode.textContent, "৳২,৪৯০");
+  assert.equal(deliveryTimeNode.textContent, "২ থেকে ৪ দিনের মধ্যে হাতে পাবেন।");
 });
