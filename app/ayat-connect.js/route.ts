@@ -11,8 +11,16 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
   return `(function () {
   "use strict";
 
+  if (window.__ayatConnectInitialized) {
+    return;
+  }
+  window.__ayatConnectInitialized = true;
+
   var DEFAULT_API_BASE = "https://app.ayathearingcare.com";
   var DEFAULT_WHATSAPP_CHANNEL_URL = ${JSON.stringify(defaultWhatsappUrl)};
+  var DEFAULT_CONTENT_NAME = "AYAT Premium Hearing Aid";
+  var DEFAULT_CONTENT_ID = "ayat-premium-hearing-aid";
+  var DEFAULT_OFFER_VALUE = 2490;
   var HELPLINE = "01402038494";
   var BANGLA_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
   var BANGLA_TO_ASCII = {
@@ -23,6 +31,7 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
   var scriptEl = document.currentScript || document.querySelector('script[src*="ayat-connect.js"]');
   var apiBase = DEFAULT_API_BASE;
   var productSlug = "j-886";
+  var trackingContentId = DEFAULT_CONTENT_ID;
   var whatsappChannelUrl = DEFAULT_WHATSAPP_CHANNEL_URL;
 
   if (scriptEl) {
@@ -35,6 +44,7 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
     var attrSlug = scriptEl.getAttribute("data-product");
     if (attrSlug && attrSlug.trim()) {
       productSlug = attrSlug.trim().toLowerCase();
+      trackingContentId = productSlug;
     }
     var attrWhatsapp = scriptEl.getAttribute("data-whatsapp-channel");
     if (attrWhatsapp && /^https?:\\/\\//i.test(attrWhatsapp.trim())) {
@@ -87,6 +97,18 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
     return null;
   }
 
+  function setCookie(name, value) {
+    try {
+      document.cookie =
+        name +
+        "=" +
+        encodeURIComponent(value) +
+        "; path=/; max-age=7776000; SameSite=Lax";
+    } catch (_err) {
+      // ignore cookie errors in restricted environments
+    }
+  }
+
   function generateId(prefix) {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
       return prefix + "_" + window.crypto.randomUUID();
@@ -98,6 +120,58 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
       "_" +
       Math.random().toString(36).slice(2, 10)
     );
+  }
+
+  function getOrCreateSessionKey() {
+    var key = "ayat_attr_sid";
+    try {
+      var existing = window.localStorage.getItem(key);
+      if (existing) return existing;
+      var fresh = generateId("sid");
+      window.localStorage.setItem(key, fresh);
+      return fresh;
+    } catch (_err) {
+      return generateId("sid");
+    }
+  }
+
+  function getQueryParam(name) {
+    try {
+      var search = (window.location && window.location.search) || "";
+      if (!search) {
+        var href = (window.location && window.location.href) || "";
+        var qIdx = href.indexOf("?");
+        if (qIdx >= 0) search = href.slice(qIdx);
+      }
+      var qs = new URLSearchParams(search);
+      var val = qs.get(name);
+      return val && val.trim() ? val.trim() : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function ensureMetaCookies() {
+    var fbp = getCookie("_fbp");
+    if (!fbp) {
+      var rand10 = String(Math.floor(1000000000 + Math.random() * 9000000000));
+      fbp = "fb.1." + Date.now() + "." + rand10;
+      setCookie("_fbp", fbp);
+    }
+
+    var fbclid = getQueryParam("fbclid");
+    var fbc = getCookie("_fbc");
+    if (fbclid && (!fbc || fbc.indexOf(fbclid) === -1)) {
+      fbc = "fb.1." + Date.now() + "." + fbclid;
+      setCookie("_fbc", fbc);
+    }
+
+    return {
+      fbp: fbp,
+      fbc: fbc,
+      fbclid: fbclid,
+      sessionKey: getOrCreateSessionKey()
+    };
   }
 
   function setTextAll(selector, text) {
@@ -118,14 +192,211 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
   }
 
   function init() {
+    var metaIds = ensureMetaCookies();
     var state = {
       product: null,
       submitting: false,
-      firedEvents: {}
+      firedEvents: {},
+      viewContentSent: false,
+      lastLeadPhone: null
     };
 
     var form = document.getElementById("ayat-order-form");
     var qtyInput = form ? form.querySelector('[name="quantity"]') : null;
+
+    function getOfferValue() {
+      return state.product && typeof state.product.offer_price === "number"
+        ? state.product.offer_price
+        : DEFAULT_OFFER_VALUE;
+    }
+
+    function readVisitorContactInputs() {
+      var phoneEl =
+        (form && form.querySelector('[name="phone"]')) ||
+        document.querySelector('[name="phone"]');
+      var nameEl =
+        (form && form.querySelector('[name="customer_name"]')) ||
+        document.querySelector('[name="customer_name"], [name="name"]');
+      var addressEl =
+        (form && form.querySelector('[name="full_address"]')) ||
+        document.querySelector('[name="full_address"], [name="address"]');
+      var districtEl =
+        (form && form.querySelector('[name="district"]')) ||
+        document.querySelector('[name="district"], [name="city"]');
+
+      var phone = phoneEl ? normalizePhone(phoneEl.value) : null;
+      var name = nameEl && nameEl.value ? nameEl.value.trim() : null;
+      var city =
+        districtEl && districtEl.value && districtEl.value.trim()
+          ? districtEl.value.trim()
+          : addressEl && addressEl.value && addressEl.value.trim()
+            ? addressEl.value.trim()
+            : null;
+
+      return { phone: phone, name: name, city: city };
+    }
+
+    function dispatchFullFunnelEvent(eventName, pixelParams, options) {
+      var opts = options || {};
+      var eventId = opts.eventId || generateId("evt_" + eventName.toLowerCase());
+      if (state.firedEvents[eventId]) {
+        return eventId;
+      }
+      state.firedEvents[eventId] = true;
+
+      if (!opts.skipPixel && typeof window.fbq === "function") {
+        try {
+          window.fbq("track", eventName, pixelParams || {}, { eventID: eventId });
+        } catch (_err) {
+          // ignore pixel errors
+        }
+      }
+
+      if (!opts.skipCapi) {
+        var contact = readVisitorContactInputs();
+        var trackBody = {
+          eventName: eventName,
+          eventId: eventId,
+          sourceUrl: (window.location && window.location.href) || undefined,
+          fbp: metaIds.fbp || undefined,
+          fbc: metaIds.fbc || undefined,
+          fbclid: metaIds.fbclid || undefined,
+          sessionKey: metaIds.sessionKey,
+          phone: opts.phone || contact.phone || undefined,
+          name: opts.name || contact.name || undefined,
+          city: opts.city || contact.city || undefined,
+          value:
+            typeof opts.value === "number" ? opts.value : getOfferValue(),
+          productSlug: trackingContentId,
+          quantity: opts.quantity
+        };
+
+        var trackUrl = apiBase + "/api/meta/track";
+        var serialized = JSON.stringify(trackBody);
+        try {
+          if (
+            opts.useBeacon &&
+            typeof navigator !== "undefined" &&
+            typeof navigator.sendBeacon === "function" &&
+            typeof Blob === "function"
+          ) {
+            navigator.sendBeacon(
+              trackUrl,
+              new Blob([serialized], { type: "application/json" })
+            );
+          } else {
+            fetch(trackUrl, {
+              method: "POST",
+              mode: "cors",
+              credentials: "omit",
+              keepalive: Boolean(opts.keepalive),
+              headers: { "Content-Type": "application/json" },
+              body: serialized
+            }).catch(function () {
+              // non-blocking telemetry
+            });
+          }
+        } catch (_err) {
+          // ignore network errors
+        }
+      }
+
+      return eventId;
+    }
+
+    // 1. Deduplicated PageView on landing
+    dispatchFullFunnelEvent("PageView", {});
+
+    // 2. ViewContent once visitor scrolls 50% OR stays 15 seconds
+    function fireViewContentOnce() {
+      if (state.viewContentSent) return;
+      state.viewContentSent = true;
+      dispatchFullFunnelEvent("ViewContent", {
+        content_name: DEFAULT_CONTENT_NAME,
+        content_ids: [trackingContentId],
+        content_type: "product",
+        currency: "BDT",
+        value: getOfferValue()
+      });
+    }
+
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener(
+        "scroll",
+        function () {
+          if (state.viewContentSent) return;
+          try {
+            var docEl = document.documentElement || {};
+            var bodyEl = document.body || {};
+            var scrollTop =
+              window.scrollY ||
+              window.pageYOffset ||
+              docEl.scrollTop ||
+              bodyEl.scrollTop ||
+              0;
+            var viewHeight = window.innerHeight || docEl.clientHeight || 0;
+            var fullHeight = Math.max(
+              docEl.scrollHeight || 0,
+              bodyEl.scrollHeight || 0
+            );
+            if (fullHeight > 0 && (scrollTop + viewHeight) / fullHeight >= 0.5) {
+              fireViewContentOnce();
+            }
+          } catch (_err) {
+            // ignore scroll measurement error
+          }
+        },
+        { passive: true }
+      );
+    }
+
+    var vcTimer = setTimeout(fireViewContentOnce, 15000);
+    if (vcTimer && typeof vcTimer === "object" && typeof vcTimer.unref === "function") {
+      vcTimer.unref();
+    }
+
+    // 3. Intercept WhatsApp (wa.me / api.whatsapp.com) & tel: clicks -> Contact + InitiateCheckout
+    if (typeof document.addEventListener === "function") {
+      document.addEventListener("click", function (ev) {
+        try {
+          var node = ev && ev.target;
+          var anchor = null;
+          while (node && node !== document) {
+            if (node.tagName === "A" || (node.nodeName && node.nodeName.toUpperCase() === "A")) {
+              anchor = node;
+              break;
+            }
+            node = node.parentNode;
+          }
+          if (!anchor) return;
+          var href = (anchor.getAttribute && anchor.getAttribute("href")) || anchor.href || "";
+          if (!href) return;
+          var isContactTarget =
+            /wa\\.me|api\\.whatsapp\\.com|whatsapp:|tel:/i.test(href);
+          if (!isContactTarget) return;
+
+          var offerVal = getOfferValue();
+          var commonParams = {
+            content_name: DEFAULT_CONTENT_NAME,
+            content_ids: [trackingContentId],
+            content_type: "product",
+            currency: "BDT",
+            value: offerVal
+          };
+
+          dispatchFullFunnelEvent("Contact", commonParams, {
+            keepalive: true,
+            useBeacon: true
+          });
+          dispatchFullFunnelEvent("InitiateCheckout", commonParams, {
+            keepalive: true,
+            useBeacon: true
+          });
+        } catch (_err) {
+          // never block navigation
+        }
+      });
+    }
 
     function getQty() {
       if (!qtyInput) return 1;
@@ -187,6 +458,35 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
       .catch(function () {
         // Keep static HTML fallback values if offline
       });
+
+    // Capture Lead when visitor enters valid BD phone into landing inputs
+    function maybeCaptureLead() {
+      var contact = readVisitorContactInputs();
+      if (!contact.phone || state.lastLeadPhone === contact.phone) return;
+      state.lastLeadPhone = contact.phone;
+      dispatchFullFunnelEvent(
+        "Lead",
+        {
+          content_name: DEFAULT_CONTENT_NAME,
+          content_ids: [trackingContentId],
+          content_type: "product",
+          currency: "BDT",
+          value: getOfferValue()
+        },
+        {
+          phone: contact.phone,
+          name: contact.name,
+          city: contact.city,
+          value: getOfferValue()
+        }
+      );
+    }
+
+    var globalPhoneInput = document.querySelector('[name="phone"]');
+    if (globalPhoneInput && typeof globalPhoneInput.addEventListener === "function") {
+      globalPhoneInput.addEventListener("change", maybeCaptureLead);
+      globalPhoneInput.addEventListener("blur", maybeCaptureLead);
+    }
 
     if (!form) return;
 
@@ -332,15 +632,15 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
         quantity: qty,
         idempotency_key: activeIdempotencyKey,
         event_id: activeEventId,
-        fbp: getCookie("_fbp") || undefined,
-        fbc: getCookie("_fbc") || undefined,
+        fbp: metaIds.fbp || getCookie("_fbp") || undefined,
+        fbc: metaIds.fbc || getCookie("_fbc") || undefined,
         event_source_url: window.location.href,
         honeypot: hpInput ? hpInput.value : ""
       };
 
       try {
         var qs = new URLSearchParams(window.location.search || "");
-        var fbclidParam = qs.get("fbclid");
+        var fbclidParam = qs.get("fbclid") || metaIds.fbclid;
         var utmSourceParam = qs.get("utm_source");
         var utmMediumParam = qs.get("utm_medium");
         var utmCampaignParam = qs.get("utm_campaign");
@@ -418,7 +718,7 @@ function buildConnectorScript(defaultWhatsappUrl: string): string {
               {
                 value: data.total_amount,
                 currency: data.currency || "BDT",
-                content_ids: [productSlug],
+                content_ids: [trackingContentId],
                 content_type: "product",
                 num_items: serverQty
               },

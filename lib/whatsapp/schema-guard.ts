@@ -119,6 +119,29 @@ async function runSchemaEnsure(): Promise<void> {
     )
   `);
 
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS \`visitor_attributions\` (
+      \`id\` int AUTO_INCREMENT NOT NULL,
+      \`session_key\` varchar(128),
+      \`phone\` varchar(20),
+      \`customer_name\` varchar(160),
+      \`city\` varchar(100),
+      \`fbp\` varchar(255),
+      \`fbc\` varchar(255),
+      \`fbclid\` varchar(255),
+      \`client_ip\` varchar(64),
+      \`user_agent\` text,
+      \`source_url\` varchar(500),
+      \`last_event_name\` varchar(40),
+      \`created_at\` timestamp NOT NULL DEFAULT (now()),
+      \`updated_at\` timestamp NOT NULL DEFAULT (now()) ON UPDATE CURRENT_TIMESTAMP,
+      CONSTRAINT \`visitor_attributions_id\` PRIMARY KEY(\`id\`),
+      INDEX \`idx_visitor_attr_phone\` (\`phone\`, \`created_at\`),
+      INDEX \`idx_visitor_attr_session\` (\`session_key\`),
+      INDEX \`idx_visitor_attr_ip_time\` (\`client_ip\`, \`created_at\`)
+    )
+  `);
+
   schemaVerified = true;
 }
 

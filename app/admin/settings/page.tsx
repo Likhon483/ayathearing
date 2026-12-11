@@ -3,6 +3,7 @@ import { SettingsPanel } from "@/components/admin/settings-panel";
 import { requireAdminPage } from "@/lib/auth";
 import {
   getAllowedOrigins,
+  getAppUrl,
   getCronSecret,
   getMetaConfig,
   getStoreUrl,
@@ -18,6 +19,7 @@ export default async function AdminSettingsPage() {
     <AdminShell admin={admin} storeUrl={getStoreUrl()}>
       <SettingsPanel
         admin={admin}
+        appUrl={getAppUrl()}
         integrations={{
           metaPixelConfigured: Boolean(meta.pixelId),
           metaCapiConfigured: Boolean(meta.accessToken),

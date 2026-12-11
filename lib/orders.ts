@@ -9,6 +9,7 @@ import {
   type OrderRow,
   type OrderSource,
 } from "@/db/schema";
+import { lookupVisitorAttribution } from "@/lib/meta/attribution";
 import { buildMetaPurchasePayload } from "@/lib/meta/capi";
 import { toBanglaDigits } from "@/lib/format";
 import {
@@ -242,6 +243,21 @@ export async function createCodOrder(
   const providedEventId = input.event_id?.trim() || null;
   const eventSourceUrl = input.event_source_url?.trim() || meta.referer || null;
 
+  const isCustomStore = store !== drizzleOrdersStore;
+  const storedAttr = await lookupVisitorAttribution({
+    phone: normalizedPhone,
+    clientIp: meta.clientIp,
+    userAgent: meta.userAgent,
+    queryDb: !isCustomStore,
+  });
+
+  const resolvedFbp = input.fbp?.trim() || storedAttr?.fbp || null;
+  const resolvedFbc = input.fbc?.trim() || storedAttr?.fbc || null;
+  const resolvedFbclid = input.fbclid?.trim() || storedAttr?.fbclid || null;
+  const resolvedIp = meta.clientIp || storedAttr?.clientIp || null;
+  const resolvedUa = meta.userAgent || storedAttr?.userAgent || null;
+  const resolvedDistrict = input.district.trim() || storedAttr?.city || "";
+
   const created = await store.createOrderWithOutbox({
     orderValues: {
       product_id: product.id,
@@ -253,24 +269,24 @@ export async function createCodOrder(
       total_amount: totalAmount,
       customer_name: input.customer_name.trim(),
       phone: normalizedPhone,
-      district: input.district.trim(),
+      district: resolvedDistrict,
       upazila: input.upazila.trim(),
       full_address: input.full_address.trim(),
       note: input.note?.trim() ? input.note.trim() : null,
       status: "placed",
       order_source: "website",
       ctwa_clid: null,
-      fbclid: input.fbclid ?? null,
+      fbclid: resolvedFbclid,
       idempotency_key: idempotencyKey,
-      fbp: input.fbp ?? null,
-      fbc: input.fbc ?? null,
+      fbp: resolvedFbp,
+      fbc: resolvedFbc,
       campaign_id: input.campaign_id ?? null,
       adset_id: input.adset_id ?? null,
       ad_id: input.ad_id ?? null,
       utm_source: input.utm_source ?? null,
       utm_medium: input.utm_medium ?? null,
-      client_ip: meta.clientIp,
-      user_agent: meta.userAgent,
+      client_ip: resolvedIp,
+      user_agent: resolvedUa,
     },
     resolveEventId: (orderId) => providedEventId || `web_${orderId}_purchase`,
     buildCapiPayloadJson: (eventId) =>
@@ -281,10 +297,14 @@ export async function createCodOrder(
           actionSource: "website",
           eventSourceUrl,
           phone: normalizedPhone,
-          clientIp: meta.clientIp,
-          userAgent: meta.userAgent,
-          fbp: input.fbp,
-          fbc: input.fbc,
+          customerName: input.customer_name.trim(),
+          district: resolvedDistrict,
+          fullAddress: input.full_address.trim(),
+          externalId: normalizedPhone,
+          clientIp: resolvedIp,
+          userAgent: resolvedUa,
+          fbp: resolvedFbp,
+          fbc: resolvedFbc,
           value: totalAmount,
           productSlug: product.slug,
           quantity: input.quantity,
@@ -377,6 +397,16 @@ export async function createAdminOrder(
     input.note ? `Note: ${input.note}` : null,
   ].filter(Boolean);
 
+  const isCustomStore = store !== drizzleOrdersStore;
+  const storedAttr = await lookupVisitorAttribution({
+    phone: normalizedPhone,
+    queryDb: !isCustomStore,
+  });
+  const resolvedFbp = input.fbp?.trim() || storedAttr?.fbp || null;
+  const resolvedFbc = input.fbc?.trim() || storedAttr?.fbc || null;
+  const resolvedFbclid = input.fbclid?.trim() || storedAttr?.fbclid || null;
+  const resolvedDistrict = input.district.trim() || storedAttr?.city || "";
+
   const created = await store.createOrderWithOutbox({
     orderValues: {
       product_id: product.id,
@@ -388,24 +418,24 @@ export async function createAdminOrder(
       total_amount: totalAmount,
       customer_name: input.customer_name.trim(),
       phone: normalizedPhone,
-      district: input.district.trim(),
+      district: resolvedDistrict,
       upazila: input.upazila.trim(),
       full_address: input.full_address.trim(),
       note: input.note ?? null,
       status: input.status,
       order_source: input.order_source,
       ctwa_clid: input.ctwa_clid ?? null,
-      fbclid: input.fbclid ?? null,
+      fbclid: resolvedFbclid,
       idempotency_key: idempotencyKey,
-      fbp: input.fbp ?? null,
-      fbc: input.fbc ?? null,
+      fbp: resolvedFbp,
+      fbc: resolvedFbc,
       campaign_id: input.campaign_id ?? null,
       adset_id: input.adset_id ?? null,
       ad_id: input.ad_id ?? null,
       utm_source: input.utm_source ?? null,
       utm_medium: input.utm_medium ?? null,
-      client_ip: null,
-      user_agent: null,
+      client_ip: storedAttr?.clientIp ?? null,
+      user_agent: storedAttr?.userAgent ?? null,
     },
     resolveEventId: (orderId) => `wa_${orderId}_purchase`,
     buildCapiPayloadJson: (eventId) =>
@@ -413,11 +443,17 @@ export async function createAdminOrder(
         buildMetaPurchasePayload({
           eventId,
           eventTimeUnix: Math.floor(Date.now() / 1000),
-          actionSource: hasCtwaClid ? "chat" : "other",
+          actionSource: hasCtwaClid ? "business_messaging" : "other",
           messagingChannel: hasCtwaClid ? "whatsapp" : undefined,
           phone: normalizedPhone,
-          fbp: input.fbp,
-          fbc: input.fbc,
+          customerName: input.customer_name.trim(),
+          district: resolvedDistrict,
+          fullAddress: input.full_address.trim(),
+          externalId: normalizedPhone,
+          clientIp: storedAttr?.clientIp ?? null,
+          userAgent: storedAttr?.userAgent ?? null,
+          fbp: resolvedFbp,
+          fbc: resolvedFbc,
           ctwaClid: input.ctwa_clid,
           value: totalAmount,
           productSlug: product.slug,

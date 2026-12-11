@@ -259,6 +259,31 @@ export const whatsappMediaLibrary = mysqlTable(
   ],
 );
 
+export const visitorAttributions = mysqlTable(
+  "visitor_attributions",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    session_key: varchar("session_key", { length: 128 }),
+    phone: varchar("phone", { length: 20 }),
+    customer_name: varchar("customer_name", { length: 160 }),
+    city: varchar("city", { length: 100 }),
+    fbp: varchar("fbp", { length: 255 }),
+    fbc: varchar("fbc", { length: 255 }),
+    fbclid: varchar("fbclid", { length: 255 }),
+    client_ip: varchar("client_ip", { length: 64 }),
+    user_agent: text("user_agent"),
+    source_url: varchar("source_url", { length: 500 }),
+    last_event_name: varchar("last_event_name", { length: 40 }),
+    created_at: timestamp("created_at").defaultNow().notNull(),
+    updated_at: timestamp("updated_at").defaultNow().onUpdateNow().notNull(),
+  },
+  (table) => [
+    index("idx_visitor_attr_phone").on(table.phone, table.created_at),
+    index("idx_visitor_attr_session").on(table.session_key),
+    index("idx_visitor_attr_ip_time").on(table.client_ip, table.created_at),
+  ],
+);
+
 export type ProductRow = typeof products.$inferSelect;
 export type NewProductRow = typeof products.$inferInsert;
 export type OrderRow = typeof orders.$inferSelect;
@@ -273,3 +298,5 @@ export type WhatsappMessageRow = typeof whatsappMessages.$inferSelect;
 export type NewWhatsappMessageRow = typeof whatsappMessages.$inferInsert;
 export type WhatsappMediaRow = typeof whatsappMediaLibrary.$inferSelect;
 export type NewWhatsappMediaRow = typeof whatsappMediaLibrary.$inferInsert;
+export type VisitorAttributionRow = typeof visitorAttributions.$inferSelect;
+export type NewVisitorAttributionRow = typeof visitorAttributions.$inferInsert;

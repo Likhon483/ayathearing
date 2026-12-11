@@ -539,7 +539,7 @@ test("Webhook captures ctwa_clid referral, enforces wa_message_id idempotency, s
   assert.ok(firstSentEvent);
   assert.equal(firstSentEvent.event_name, "Purchase");
   assert.equal(firstSentEvent.event_id, savedOrder.event_id);
-  assert.equal(firstSentEvent.action_source, "chat");
+  assert.equal(firstSentEvent.action_source, "business_messaging");
   assert.equal(firstSentEvent.messaging_channel, "whatsapp");
   assert.equal(firstSentEvent.user_data.ctwa_clid, "ctwa_clid_live_xyz_123");
   assert.equal(firstSentEvent.custom_data.currency, "BDT");

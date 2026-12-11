@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, KeyRound, ShieldCheck, User } from "lucide-react";
+import { Check, CheckCircle2, Code2, Copy, KeyRound, ShieldCheck, User } from "lucide-react";
 
 interface SettingsPanelProps {
   admin: {
@@ -10,6 +10,7 @@ interface SettingsPanelProps {
     name: string;
     email: string;
   };
+  appUrl: string;
   integrations: {
     metaPixelConfigured: boolean;
     metaCapiConfigured: boolean;
@@ -19,8 +20,9 @@ interface SettingsPanelProps {
   };
 }
 
-export function SettingsPanel({ admin, integrations }: SettingsPanelProps) {
+export function SettingsPanel({ admin, appUrl, integrations }: SettingsPanelProps) {
   const router = useRouter();
+  const [snippetCopied, setSnippetCopied] = useState(false);
   const [name, setName] = useState(admin.name);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMessage, setProfileMessage] = useState<{
@@ -323,6 +325,60 @@ export function SettingsPanel({ admin, integrations }: SettingsPanelProps) {
           <span className="font-bold text-[#10334B]">Allowed CORS Origins:</span>{" "}
           <span className="font-mono">{integrations.allowedOrigins.join(", ")}</span>
         </div>
+      </div>
+
+      {/* Landing Page Pixel & CAPI Snippet Card */}
+      <div className="rounded-2xl border border-[#D7E6EE] bg-white p-6 shadow-xs">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#E6F4F4] text-[#138B89]">
+              <Code2 className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-[#10334B]">
+                Landing Page Pixel &amp; CAPI Snippet
+              </h2>
+              <p className="text-xs text-slate-500">
+                Embed this 1-line script on ayathearingcare.com for full-funnel deduplicated Meta CAPI tracking (PageView, ViewContent, Contact, InitiateCheckout, Lead &amp; Purchase).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const snippet = `<script src="${appUrl}/ayat-connect.js" defer></script>`;
+              void navigator.clipboard.writeText(snippet).then(() => {
+                setSnippetCopied(true);
+                setTimeout(() => setSnippetCopied(false), 2500);
+              });
+            }}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#10334B] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#138B89]"
+          >
+            {snippetCopied ? (
+              <>
+                <Check className="h-4 w-4 text-emerald-300" />
+                <span>Copied!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-4 w-4" />
+                <span>Copy 1-Line Script</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        <pre className="overflow-x-auto rounded-xl border border-[#DCE8EE] bg-[#0B2335] px-4 py-3 font-mono text-xs text-emerald-300">
+          {`<script src="${appUrl}/ayat-connect.js" defer></script>`}
+        </pre>
+
+        <p className="mt-3 text-xs text-slate-600">
+          Optional COD form product binding:{" "}
+          <code className="rounded bg-[#F3F8FA] px-1.5 py-0.5 font-mono text-[11px] text-[#10334B]">
+            {`<script src="${appUrl}/ayat-connect.js" data-product="j-886" defer></script>`}
+          </code>
+        </p>
       </div>
     </div>
   );

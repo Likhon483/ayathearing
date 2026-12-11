@@ -1,5 +1,9 @@
 import { after, NextRequest } from "next/server";
 import { handleCorsPreflight, jsonWithCors } from "@/lib/cors";
+import {
+  extractClientIpFromHeaders,
+  saveVisitorAttribution,
+} from "@/lib/meta/attribution";
 import { dispatchMetaOutboxById } from "@/lib/meta/capi";
 import { sendNewOrderTelegramAlert } from "@/lib/notifications/telegram";
 import { createCodOrder, OrderServiceError } from "@/lib/orders";
@@ -7,25 +11,6 @@ import { checkRateLimit } from "@/lib/rate-limit";
 import { createOrderSchema, normalizeBdPhone } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
-
-function extractClientIp(request: NextRequest): string | null {
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp.slice(0, 64);
-
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp) return realIp.slice(0, 64);
-
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first.slice(0, 64);
-  }
-
-  const clientIp = request.headers.get("x-client-ip")?.trim();
-  if (clientIp) return clientIp.slice(0, 64);
-
-  return null;
-}
 
 export async function OPTIONS(request: NextRequest) {
   return handleCorsPreflight(request);
@@ -72,7 +57,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const clientIp = extractClientIp(request);
+    const clientIp = extractClientIpFromHeaders(request.headers);
     const ipRateKey = `order:ip:${clientIp ?? "unknown"}`;
     const ipLimit = checkRateLimit(ipRateKey, 15, 10 * 60 * 1000);
     if (!ipLimit.allowed) {
@@ -126,6 +111,18 @@ export async function POST(request: NextRequest) {
             customerName: result.customerName,
             phone: result.phone,
             fullAddress: result.fullAddress,
+          }),
+          saveVisitorAttribution({
+            phone: result.phone,
+            customerName: result.customerName,
+            city: parsed.data.district || null,
+            fbp: parsed.data.fbp ?? null,
+            fbc: parsed.data.fbc ?? null,
+            fbclid: parsed.data.fbclid ?? null,
+            clientIp,
+            userAgent: request.headers.get("user-agent"),
+            sourceUrl: parsed.data.event_source_url ?? request.headers.get("referer"),
+            lastEventName: "Purchase",
           }),
         ];
 

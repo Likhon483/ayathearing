@@ -7,18 +7,31 @@ import {
   GET as getCronRetry,
   POST as postCronRetry,
 } from "../app/api/cron/retry-meta/route";
+import { OPTIONS as optionsMetaTrack } from "../app/api/meta/track/route";
+import {
+  clearMetaTrackDedupeCache,
+  handleMetaTrackPost,
+} from "../lib/meta/track";
 import { GET as getConnectorScript } from "../app/ayat-connect.js/route";
 import { getPool } from "../db";
 import type { OrderRow, ProductRow } from "../db/schema";
 import { hasConfirmedAttribution } from "../lib/admin-orders";
 import {
+  clearVisitorAttributionMemoryCache,
+  saveVisitorAttribution,
+} from "../lib/meta/attribution";
+import {
+  buildMetaCapiEventPayload,
   buildMetaPurchasePayload,
   dispatchMetaOutboxById,
+  extractDistrictCity,
   type OutboxRecordSnapshot,
   type OutboxRepository,
   PROCESSING_LEASE_PREFIX,
   retryPendingMetaEvents,
   sanitizeOutboxErrorForUi,
+  sha256Hex,
+  splitCustomerName,
 } from "../lib/meta/capi";
 import {
   createAdminOrder,
@@ -458,6 +471,14 @@ test("ayat-connect.js enforces browser deduplication, server event_id, and serve
           }),
         };
       }
+      if (url.includes("/api/meta/track")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true }),
+          text: async () => JSON.stringify({ ok: true }),
+        };
+      }
       return {
         ok: serverResponse.status >= 200 && serverResponse.status < 300,
         status: serverResponse.status,
@@ -470,6 +491,7 @@ test("ayat-connect.js enforces browser deduplication, server event_id, and serve
       document: fakeDocument,
       fetch: fetchStub,
       URL,
+      URLSearchParams,
       Event: class {},
       setTimeout,
     });
@@ -484,7 +506,7 @@ test("ayat-connect.js enforces browser deduplication, server event_id, and serve
     return JSON.parse(JSON.stringify(fbqCalls)) as unknown[][];
   }
 
-  // Case A: Fresh order -> fires Purchase once with server event_id & quantity
+  // Case A: Fresh order -> fires PageView on load and Purchase once with server event_id & quantity
   const freshCalls = await runSubmitScenario({
     status: 201,
     body: {
@@ -497,8 +519,11 @@ test("ayat-connect.js enforces browser deduplication, server event_id, and serve
       deduplicated: false,
     },
   });
-  assert.equal(freshCalls.length, 1);
-  assert.deepEqual(freshCalls[0], [
+  const freshPageViews = freshCalls.filter((c) => c[1] === "PageView");
+  const freshPurchases = freshCalls.filter((c) => c[1] === "Purchase");
+  assert.equal(freshPageViews.length, 1);
+  assert.equal(freshPurchases.length, 1);
+  assert.deepEqual(freshPurchases[0], [
     "track",
     "Purchase",
     {
@@ -524,7 +549,7 @@ test("ayat-connect.js enforces browser deduplication, server event_id, and serve
       deduplicated: true,
     },
   });
-  assert.equal(dedupCalls.length, 0);
+  assert.equal(dedupCalls.filter((c) => c[1] === "Purchase").length, 0);
 
   // Case C: Duplicate 429 block -> Browser Purchase must NOT fire
   const blockedCalls = await runSubmitScenario({
@@ -534,7 +559,7 @@ test("ayat-connect.js enforces browser deduplication, server event_id, and serve
       error: "⚠️ আপনি সম্প্রতি একটি অর্ডার করেছেন।",
     },
   });
-  assert.equal(blockedCalls.length, 0);
+  assert.equal(blockedCalls.filter((c) => c[1] === "Purchase").length, 0);
 });
 
 function createMockOrdersStore() {
@@ -743,7 +768,7 @@ test("WhatsApp and Manual orders isolate wa_ vs web_ event_id, handle attributio
     custom_data: { value: number; currency: string; num_items: number };
   };
   assert.equal(payload1.event_id, "wa_1_purchase");
-  assert.equal(payload1.action_source, "chat");
+  assert.equal(payload1.action_source, "business_messaging");
   assert.equal(payload1.messaging_channel, "whatsapp");
   assert.equal(payload1.user_data.ctwa_clid, "ctwa_click_xyz_999");
   assert.equal(payload1.custom_data.value, 4940);
@@ -947,4 +972,363 @@ test("/api/cron/retry-meta rejects missing or invalid CRON_SECRET bearer token w
       process.env.CRON_SECRET = prevCronSecret;
     }
   }
+});
+
+test("High-EMQ Meta CAPI user_data hashing (ph, fn, ln, ct, country:bd, external_id, ctwa_clid, fbp, fbc) and visitor attribution inheritance", async () => {
+  clearVisitorAttributionMemoryCache();
+
+  assert.deepEqual(splitCustomerName("Kamal Hossain"), {
+    fn: "kamal",
+    ln: "hossain",
+  });
+  assert.deepEqual(splitCustomerName("রহিম"), { fn: "রহিম", ln: null });
+  assert.equal(extractDistrictCity("", "হাউস ১২, মিরপুর ১০, ঢাকা"), "dhaka");
+  assert.equal(extractDistrictCity("Sylhet", ""), "sylhet");
+
+  const payload = buildMetaCapiEventPayload({
+    eventName: "Purchase",
+    eventId: "evt_emq_101",
+    eventTimeUnix: 1733900000,
+    actionSource: "business_messaging",
+    messagingChannel: "whatsapp",
+    phone: "01712345678",
+    customerName: "Kamal Hossain",
+    fullAddress: "মিরপুর ১০, ঢাকা",
+    fbp: "fb.1.1700000000.998877",
+    fbc: "fb.1.1700000000.fbclid123",
+    ctwaClid: "ctwa_abc_999",
+    clientIp: "103.10.20.99",
+    userAgent: "Mozilla/5.0 Chrome/126",
+    value: 2490,
+  });
+
+  assert.equal(payload.action_source, "business_messaging");
+  assert.equal(payload.messaging_channel, "whatsapp");
+  assert.deepEqual(payload.user_data.ph, [sha256Hex("8801712345678")]);
+  assert.deepEqual(payload.user_data.fn, [sha256Hex("kamal")]);
+  assert.deepEqual(payload.user_data.ln, [sha256Hex("hossain")]);
+  assert.deepEqual(payload.user_data.ct, [sha256Hex("dhaka")]);
+  assert.deepEqual(payload.user_data.country, [sha256Hex("bd")]);
+  assert.deepEqual(payload.user_data.external_id, [sha256Hex("8801712345678")]);
+  assert.equal(payload.user_data.ctwa_clid, "ctwa_abc_999");
+  assert.equal(payload.user_data.fbp, "fb.1.1700000000.998877");
+  assert.equal(payload.user_data.fbc, "fb.1.1700000000.fbclid123");
+  assert.equal(payload.user_data.client_ip_address, "103.10.20.99");
+  assert.equal(payload.user_data.client_user_agent, "Mozilla/5.0 Chrome/126");
+  assert.deepEqual(payload.custom_data, {
+    currency: "BDT",
+    value: 2490,
+    content_ids: ["ayat-premium-hearing-aid"],
+    content_type: "product",
+    num_items: 1,
+  });
+
+  // Saved landing attribution by phone is automatically inherited in createAdminOrder WhatsApp orders
+  await saveVisitorAttribution(
+    {
+      sessionKey: "sid_emq_visitor_1",
+      phone: "01812345999",
+      customerName: "Nasir Uddin",
+      city: "চট্টগ্রাম",
+      fbp: "fb.1.1700000000.attr555",
+      fbc: "fb.1.1700000000.attr_fbc",
+      clientIp: "103.99.88.77",
+      userAgent: "Safari/17.0",
+    },
+    { persistDb: false },
+  );
+
+  const { store, storedOrders, storedOutbox } = createMockOrdersStore();
+  await createAdminOrder(
+    createAdminOrderSchema.parse({
+      product_slug: "j-886",
+      customer_name: "Nasir Uddin",
+      phone: "01812345999",
+      full_address: "আগ্রাবাদ, চট্টগ্রাম",
+      quantity: 1,
+      order_source: "whatsapp",
+      status: "placed",
+      ctwa_clid: "ctwa_live_match_1",
+    }),
+    { adminId: 1 },
+    store,
+  );
+
+  assert.equal(storedOrders[0]?.fbp, "fb.1.1700000000.attr555");
+  assert.equal(storedOrders[0]?.fbc, "fb.1.1700000000.attr_fbc");
+  assert.equal(storedOrders[0]?.client_ip, "103.99.88.77");
+  const inheritedCapi = JSON.parse(storedOutbox[0]!.capiPayloadJson) as {
+    user_data: {
+      fn?: [string];
+      ln?: [string];
+      ct?: [string];
+      country: [string];
+      fbp?: string;
+      fbc?: string;
+      client_ip_address?: string;
+      ctwa_clid?: string;
+    };
+  };
+  assert.deepEqual(inheritedCapi.user_data.fn, [sha256Hex("nasir")]);
+  assert.deepEqual(inheritedCapi.user_data.ln, [sha256Hex("uddin")]);
+  assert.deepEqual(inheritedCapi.user_data.ct, [sha256Hex("chattogram")]);
+  assert.deepEqual(inheritedCapi.user_data.country, [sha256Hex("bd")]);
+  assert.equal(inheritedCapi.user_data.fbp, "fb.1.1700000000.attr555");
+  assert.equal(inheritedCapi.user_data.client_ip_address, "103.99.88.77");
+  assert.equal(inheritedCapi.user_data.ctwa_clid, "ctwa_live_match_1");
+});
+
+test("/api/meta/track CORS preflight, deduplication, attribution save, and ayat-connect.js full-funnel bridge", async () => {
+  clearVisitorAttributionMemoryCache();
+  clearMetaTrackDedupeCache();
+
+  // 1) OPTIONS preflight allows https://ayathearingcare.com
+  const optRes = await optionsMetaTrack(
+    new NextRequest("https://app.ayathearingcare.com/api/meta/track", {
+      method: "OPTIONS",
+      headers: { origin: "https://ayathearingcare.com" },
+    }),
+  );
+  assert.equal(optRes.status, 204);
+  assert.equal(
+    optRes.headers.get("access-control-allow-origin"),
+    "https://ayathearingcare.com",
+  );
+
+  // 2) POST /api/meta/track forwards deduplicated events with extracted IP, UA & full user_data
+  const sentCapiPayloads: Array<Record<string, unknown>> = [];
+  const capiDeps = {
+    fetchFn: (async (_url, init) => {
+      sentCapiPayloads.push(
+        JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      );
+      return new Response(JSON.stringify({ events_received: 1 }), {
+        status: 200,
+      });
+    }) as typeof fetch,
+    metaConfig: () => ({
+      pixelId: "995821043491615",
+      accessToken: "mock_token",
+      testEventCode: "",
+    }),
+  };
+
+  const trackReq = new NextRequest("https://app.ayathearingcare.com/api/meta/track", {
+    method: "POST",
+    headers: {
+      origin: "https://ayathearingcare.com",
+      "content-type": "application/json",
+      "x-forwarded-for": "103.22.33.44, 10.0.0.1",
+      "user-agent": "Mozilla/5.0 (Linux; Android 14)",
+    },
+    body: JSON.stringify({
+      eventName: "Lead",
+      eventId: "evt_lead_unique_1",
+      sourceUrl: "https://ayathearingcare.com/?fbclid=IwAR_test_fbclid",
+      fbp: "fb.1.1700000000.556677",
+      fbclid: "IwAR_test_fbclid",
+      phone: "01712345678",
+      name: "Tariqul Islam",
+      city: "Dhaka",
+      value: 2490,
+    }),
+  });
+
+  const res1 = await handleMetaTrackPost(trackReq, {
+    persistDb: false,
+    skipRateLimit: true,
+    capiDeps,
+  });
+  const json1 = (await res1.json()) as {
+    ok: boolean;
+    deduplicated: boolean;
+    capiSent: boolean;
+    emqSignals: string[];
+  };
+  assert.equal(res1.status, 200);
+  assert.equal(
+    res1.headers.get("access-control-allow-origin"),
+    "https://ayathearingcare.com",
+  );
+  assert.equal(json1.ok, true);
+  assert.equal(json1.deduplicated, false);
+  assert.equal(json1.capiSent, true);
+  assert.ok(json1.emqSignals.includes("ph"));
+  assert.ok(json1.emqSignals.includes("fn"));
+  assert.ok(json1.emqSignals.includes("country"));
+  assert.equal(sentCapiPayloads.length, 1);
+
+  // Duplicate eventId -> deduplicated without second Meta CAPI call
+  const dupReq = new NextRequest("https://app.ayathearingcare.com/api/meta/track", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      eventName: "Lead",
+      eventId: "evt_lead_unique_1",
+      value: 2490,
+    }),
+  });
+  const res2 = await handleMetaTrackPost(dupReq, {
+    persistDb: false,
+    skipRateLimit: true,
+    capiDeps,
+  });
+  const json2 = (await res2.json()) as { deduplicated: boolean; capiSent: boolean };
+  assert.equal(json2.deduplicated, true);
+  assert.equal(json2.capiSent, false);
+  assert.equal(sentCapiPayloads.length, 1);
+
+  // 3) Full-funnel bridge script executes standalone (<script src=".../ayat-connect.js" defer></script>):
+  //    generates _fbp & _fbc, fires PageView, fires ViewContent on 50% scroll, intercepts wa.me clicks, captures Lead
+  const scriptRes = await getConnectorScript(
+    new NextRequest("https://app.ayathearingcare.com/ayat-connect.js"),
+  );
+  const scriptCode = await scriptRes.text();
+
+  const fbqCalls: unknown[][] = [];
+  const trackPosts: Array<Record<string, unknown>> = [];
+  const winListeners: Record<string, Array<() => void>> = {};
+  const docListeners: Record<string, Array<(ev: unknown) => void>> = {};
+  const phoneListeners: Record<string, Array<() => void>> = {};
+
+  const phoneField = {
+    value: "01911223344",
+    addEventListener(type: string, fn: () => void) {
+      phoneListeners[type] = phoneListeners[type] ?? [];
+      phoneListeners[type].push(fn);
+    },
+  };
+
+  const lsMap = new Map<string, string>();
+  const fakeWin: Record<string, unknown> = {
+    location: {
+      href: "https://ayathearingcare.com/?fbclid=IwAR_landing_99",
+      search: "?fbclid=IwAR_landing_99",
+    },
+    scrollY: 700,
+    innerHeight: 600,
+    crypto: { randomUUID: () => "aaaa-bbbb-cccc" },
+    localStorage: {
+      getItem(k: string) {
+        return lsMap.get(k) ?? null;
+      },
+      setItem(k: string, v: string) {
+        lsMap.set(k, v);
+      },
+      removeItem(k: string) {
+        lsMap.delete(k);
+      },
+    },
+    addEventListener(type: string, fn: () => void) {
+      winListeners[type] = winListeners[type] ?? [];
+      winListeners[type].push(fn);
+    },
+    fbq: (...args: unknown[]) => {
+      fbqCalls.push(args);
+    },
+  };
+
+  const cookieJar = new Map<string, string>();
+  const fakeDoc = {
+    readyState: "complete",
+    get cookie() {
+      return Array.from(cookieJar.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+    },
+    set cookie(raw: string) {
+      const pair = raw.split(";")[0] ?? "";
+      const eqIdx = pair.indexOf("=");
+      if (eqIdx > 0) {
+        cookieJar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1).trim());
+      }
+    },
+    documentElement: { scrollTop: 700, clientHeight: 600, scrollHeight: 2000 },
+    body: { scrollTop: 700, scrollHeight: 2000 },
+    currentScript: {
+      src: "https://app.ayathearingcare.com/ayat-connect.js",
+      getAttribute() {
+        return null;
+      },
+    },
+    querySelector(selector: string) {
+      if (selector.includes('name="phone"')) return phoneField;
+      return null;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    getElementById() {
+      return null;
+    },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      docListeners[type] = docListeners[type] ?? [];
+      docListeners[type].push(fn);
+    },
+  };
+
+  const bridgeContext = vm.createContext({
+    window: fakeWin,
+    document: fakeDoc,
+    fetch: async (url: string, init?: { body?: string }) => {
+      if (url.includes("/api/meta/track") && init?.body) {
+        trackPosts.push(JSON.parse(init.body) as Record<string, unknown>);
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true }),
+      };
+    },
+    URL,
+    URLSearchParams,
+    setTimeout,
+  });
+
+  vm.runInContext(scriptCode, bridgeContext);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // Verify _fbp & _fbc generated
+  assert.ok(fakeDoc.cookie.includes("_fbp=fb.1."));
+  assert.ok(fakeDoc.cookie.includes("IwAR_landing_99"));
+
+  // Verify PageView fired on load
+  assert.ok(fbqCalls.some((c) => c[1] === "PageView"));
+  assert.ok(trackPosts.some((p) => p.eventName === "PageView"));
+
+  // Trigger 50% scroll -> fires ViewContent (AYAT Premium Hearing Aid, 2490 BDT)
+  for (const fn of winListeners.scroll ?? []) fn();
+  assert.ok(
+    fbqCalls.some(
+      (c) =>
+        c[1] === "ViewContent" &&
+        (c[2] as { value?: number; content_ids?: string[] }).value === 2490 &&
+        (c[2] as { content_ids?: string[] }).content_ids?.[0] ===
+          "ayat-premium-hearing-aid",
+    ),
+  );
+  assert.ok(trackPosts.some((p) => p.eventName === "ViewContent"));
+
+  // Click wa.me link -> fires Contact + InitiateCheckout
+  const mockWaAnchor = {
+    tagName: "A",
+    href: "https://wa.me/8801402038494",
+    getAttribute(attr: string) {
+      return attr === "href" ? this.href : null;
+    },
+  };
+  for (const fn of docListeners.click ?? []) fn({ target: mockWaAnchor });
+  assert.ok(fbqCalls.some((c) => c[1] === "Contact"));
+  assert.ok(fbqCalls.some((c) => c[1] === "InitiateCheckout"));
+  assert.ok(trackPosts.some((p) => p.eventName === "Contact"));
+  assert.ok(trackPosts.some((p) => p.eventName === "InitiateCheckout"));
+
+  // Blur phone field -> captures Lead with phone
+  for (const fn of phoneListeners.blur ?? []) fn();
+  assert.ok(fbqCalls.some((c) => c[1] === "Lead"));
+  assert.ok(
+    trackPosts.some(
+      (p) => p.eventName === "Lead" && p.phone === "01911223344",
+    ),
+  );
 });
